@@ -858,6 +858,23 @@
     return sections;
   }
 
+  /**
+   * A calculator row's type label with its object count, e.g. "Stored
+   * Procedures (458)". The count is the row's published `quantity` -- every object
+   * on the row, Dynamic SQL included -- so nothing is recomputed here. A flat
+   * budget's quantity is a word ("Flat budget", "Constant"), not a count, so its
+   * label stays bare. Digits are grouped like the table's own Count cells.
+   */
+  function objectTypeLabel(row) {
+    if (!row) {
+      return "";
+    }
+    if (!isNumber(row.quantity)) {
+      return row.object_type;
+    }
+    return row.object_type + " (" + row.quantity.toLocaleString() + ")";
+  }
+
   /** Whole work days, rounded up — matches the report's own hours-to-days rule. */
   function hoursToDays(hours) {
     if (!isNumber(hours) || hours <= 0) {
@@ -1036,6 +1053,7 @@
     isBandedRow: isBandedRow,
     isCriticalSplit: isCriticalSplit,
     displayLines: displayLines,
+    objectTypeLabel: objectTypeLabel,
     hasDynamicSqlColumn: hasDynamicSqlColumn,
     dynamicSqlBreakdown: dynamicSqlBreakdown,
     editableBands: editableBands,

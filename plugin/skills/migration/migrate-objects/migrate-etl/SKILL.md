@@ -53,9 +53,11 @@ Read the unit (the executor passes `object_id`, or call `migration_status(mode="
 
 | Field | Used as |
 |---|---|
-| `files.source.path` | source definition file (e.g. `.dtsx` for SSIS, `.xml` for Informatica) — `{SOURCE_FILE_PATH}` for `etl-stabilization` |
+| `files.source.path` | source definition file (e.g. `.dtsx` for SSIS, `.xml` for Informatica, `.dsx` for DataStage) — `{SOURCE_FILE_PATH}` for `etl-stabilization` |
 | `source.platform`, else `extensions.sourcePlatform` (Apache Hop may record `apacheHop` only there) | `{PLATFORM_ID}` for `etl-stabilization` (skip its Step 1b auto-detect prompt) |
 | `parts[]` → derived converted folder | `{PACKAGE_FOLDER}` for `etl-stabilization` |
+
+**DataStage has no stabilization pack.** For a DataStage unit `{PLATFORM_ID}` is `dataStage`, and `etl-stabilization` has no `platforms/dataStage/` directory, so its Step 1b falls back to `unsupported`: the brief and lane flow runs on the converted output, without source-level navigation of the `.dsx`. DataStage is in Preview. Do not tell the user it gets the source-checked stabilization SSIS and Informatica PowerCenter get.
 
 **Deriving the converted folder.** Where the converted output lives depends on the conversion flavor:
 
@@ -73,9 +75,11 @@ Resolve `{PACKAGE_FOLDER}` as the parent directory of any part whose `target.for
 
 Load [../actions/etl-stabilization/SKILL.md](../actions/etl-stabilization/SKILL.md) and run its workflow with the inputs from Step 1. You are skipping its Step 1 (Gather Inputs) prompt because the registry already provides every value it would have asked for.
 
+**Stage-0 contract (Wave 2):** for a new unit (no `STATE.md`), `etl-stabilization` must run `stabilize_prepass.py` and produce `stabilization/planning/prepass_receipt.json` before `track_status.py init` / ROADMAP / agent phases. Planning is residual-only (cleared markers seeded `no-fix-needed`). Do not bypass the receipt gate except with `--allow-no-prepass` when resuming a pre-Wave-2 unit. Multi-unit estates should claim packages via `scripts/unit_walker.py` so concurrent workers never share a unit.
+
 Follow `etl-stabilization` end-to-end:
-- no `STATE.md` yet → its Planning Workflow (scan → context-mapping → ROADMAP → user approval at Step 9) → Execution Workflow.
-- existing `STATE.md` → straight into Execution Workflow at the next pending phase.
+- no `STATE.md` yet → Stage-0 prepass → Planning Workflow (scan → residual-seeded tracking → ROADMAP → user approval at Step 9) → Execution Workflow.
+- existing `STATE.md` → straight into Execution Workflow at the next pending phase (do not re-run Stage-0).
 
 Stay there through Final Validation. **Do not exit back to this skill phase-by-phase** — `etl-stabilization` is autonomous between its declared stopping points.
 

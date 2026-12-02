@@ -68,20 +68,16 @@ GROUPING_COLUMN_TIP = (
     "Some EWIs are not grouped."
 )
 
+# The banner of the Overview's AI-generated disclaimer: grey, with a left accent.
 EFFORT_DISCLAIMER_HTML = (
-    '<p style="color: #0369A1; background: #F0F9FF; border: 1px solid #BAE6FD; '
-    'border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; line-height: 1.5; '
-    'margin-bottom: 20px;">'
+    '<div class="effort-disclaimer" style="background: #F3F4F6; border: 1px solid #D1D5DB; '
+    'border-left: 4px solid #9CA3AF; border-radius: 6px; padding: 10px 12px; margin-bottom: 20px;">'
+    '<p style="margin: 0; color: #374151; font-size: 0.78rem; line-height: 1.45;">'
     "<strong>Disclaimer:</strong> These estimates are a best-effort recommendation only. "
     "Actual effort may vary based on project scope, team experience, data quality, "
     "and migration complexity."
-    "</p>"
+    "</p></div>"
 )
-_DDL_EXCLUDED_DISPLAY_TYPES = frozenset({"Index", "Flow Control"})
-
-# Rendered wherever an hour figure is absent because the work has no estimation
-# approach yet, matching the fixed-budget tooltip's own N/A cells.
-_NOT_APPLICABLE = "N/A"
 
 # Complexity bands, worst first — the order the .NET calculator, the FDE workbook
 # and this report all list them in. ``Redesign`` carries a rate but no objects
@@ -378,6 +374,12 @@ EFFORT_MIXIN_JS = r"""
       },
       effortCount(value) {
         return typeof value === "number" ? value.toLocaleString() : "0";
+      },
+      effortFixedBudgetPrompt() {
+        return this.effortRollup.custom.fixed_budget ? "Edit in Effort Estimates" : "Please provide user input";
+      },
+      effortTypeLabel(section, row) {
+        return this.effortIsFlat(section) ? row.object_type : shared.objectTypeLabel(row);
       },
       effortQuantity(quantity) {
         return typeof quantity === "number" ? quantity.toLocaleString() : quantity;
@@ -783,7 +785,7 @@ _EFFORT_CALCULATOR_TABLE_HTML = """
                             :class="{'effort-row-overridden': row.is_overridden, 'effort-line-first': index === 0}">
                             <template v-if="index === 0">
                                 <td :rowspan="effortLines(row).length" :colspan="effortIsFlat(section) ? 4 : 1" class="effort-type-cell">
-                                    {{ row.object_type }}
+                                    {{ effortTypeLabel(section, row) }}
                                     <span v-if="row.is_overridden &amp;&amp; !row.is_unestimated" class="effort-sf-note">Snowflake: {{ effortHoursOrNa(row.estimated_hours) }} h</span>
                                 </td>
                             </template>
@@ -942,8 +944,13 @@ _OVERVIEW_EFFORT_CARD_TOTAL_HTML = """
 """.replace("/*__PRICED_OBJECTS_INFO_ICON__*/", _PRICED_OBJECTS_INFO_ICON)
 
 _OVERVIEW_FIXED_BUDGET_VALUE_HTML = """
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #102E46; margin-top: 4px;">{{ effortHours(effortRollup.custom.fixed_budget) }} h</div>
+                    <div class="effort-card-num">{{ effortHours(effortRollup.custom.fixed_budget) }} h</div>
+                    <div class="effort-card-lbl" style="display: flex; align-items: center;">Fixed Budget/*__FIXED_INFO_ICON__*/</div>
                     <div v-if="effortFixedBudgetChanged" class="effort-sf-note">Snowflake: {{ effortHours(effortRollup.sf.fixed_budget) }} h</div>
+                    <div style="font-size: 0.72rem; margin-top: 4px;">
+                        <a href="effort-estimates.html#effort-calculator"
+                           style="color: #005C8F; font-weight: 600; text-decoration: underline;">{{ effortFixedBudgetPrompt() }}</a>
+                    </div>
 """
 
 
@@ -1030,16 +1037,6 @@ def effort_overrides_js(
     )
 
 
-def workload_size_label(tier: str, small_max: int, medium_max: int) -> str:
-    """Human-readable workload tier label using thresholds from the artifact."""
-    labels = {
-        "small": f"Small (up to {small_max:,} objects)",
-        "medium": f"Medium ({small_max + 1:,}–{medium_max:,} objects)",
-        "large": f"Large (more than {medium_max:,} objects)",
-    }
-    return labels.get(tier, tier.title())
-
-
 def _esc(text: Any) -> str:
     import html
 
@@ -1080,73 +1077,35 @@ def _days_label(days: int) -> str:
     return f"{days:,} day" if days == 1 else f"{days:,} days"
 
 
-def _render_fixed_budget_info_icon(
-    fixed_items: Dict[str, Optional[float]],
-    workload_tier: str,
-    total_objects: int,
-    small_max: int,
-    medium_max: int,
-) -> str:
-    """Info icon with hover tooltip listing fixed budget line items."""
+FIXED_BUDGET_TOOLTIP_HTML = (
+    "<div style='margin-bottom:4px;'>"
+    "Flat budgets for project phases. They don't grow with the object count."
+    "</div>"
+    "<div>Enter or change these on Effort Estimates.</div>"
+)
+
+
+def _render_fixed_budget_info_icon(fixed_items: Dict[str, Optional[float]]) -> str:
+    """Info icon on the Fixed Budget card: what the budget is and where to edit it.
+
+    The text is static. The per-item hours live on Effort Estimates, where the
+    user edits them, so the tooltip never shows a value that could go stale.
+    """
     if not fixed_items:
         return ""
-    header = (
-        f"<div style='margin-bottom:8px;font-weight:600;'>"
-        f"{_esc(workload_size_label(workload_tier, small_max, medium_max))} · "
-        f"{total_objects:,} priced objects"
-        f"</div>"
-    )
-    tooltip_lines = header + "".join(
-        f"<div style='margin-bottom:4px;'>{_esc(label)}: "
-        f"{f'{hours:g} h' if hours is not None else _NOT_APPLICABLE}</div>"
-        for label, hours in fixed_items.items()
-    )
     return (
         f'<span class="info-icon" style="margin-left:4px;">i'
-        f'<span class="tooltip">{tooltip_lines}</span></span>'
+        # The card label is uppercase; the tooltip holds sentences, so it opts out.
+        f'<span class="tooltip" style="text-transform:none;font-weight:400;">'
+        f"{FIXED_BUDGET_TOOLTIP_HTML}</span></span>"
     )
 
 
 def render_overview_section_b_html(assessment: Dict[str, Any]) -> str:
-    """Section B on Overview: effort summary for SQL Server DDL + fixed budgets."""
+    """Section B on Overview: the effort cards, fixed budgets included. Per-type
+    counts and fully converted objects are in the Workload Inventory above."""
     s = assessment["summary"]
-    ddl = s.get("ddl_summary", {})
-    shares_known = _publishes_fully_converted(ddl)
-    ddl_rows = ""
-    for obj_type in sorted(ddl.keys()):
-        if obj_type in _DDL_EXCLUDED_DISPLAY_TYPES:
-            continue
-        st = ddl[obj_type]
-        pct = _ddl_share_cell(st, shares_known)
-        bands = st.get("bands") or {}
-        ddl_rows += f"""
-        <tr>
-            <td>{_esc(obj_type)}</td>
-            <td class="ctr">{st['total']:,}</td>
-            <td class="ctr">{bands.get('critical', 0):,}</td>
-            <td class="ctr">{bands.get('high', 0):,}</td>
-            <td class="ctr">{bands.get('medium', 0):,}</td>
-            <td class="ctr">{bands.get('low', 0):,}</td>
-            <td class="ctr">{pct}</td>
-        </tr>"""
-
-    fixed_items = s.get("fixed_budget_items", {})
-    workload_tier = s.get("workload_size_tier", "small")
-    workload_objects = s.get("workload_object_count", s.get("ddl_objects", 0))
-    small_max = s.get("workload_small_max", 500)
-    medium_max = s.get("workload_medium_max", 1500)
-    fixed_info_icon = _render_fixed_budget_info_icon(
-        fixed_items,
-        workload_tier,
-        workload_objects,
-        small_max,
-        medium_max,
-    )
-    workload_subtitle = (
-        f"<div style='font-size:0.72rem;color:#64748B;margin-top:4px;'>"
-        f"{_esc(workload_size_label(workload_tier, small_max, medium_max))}</div>"
-    )
-
+    fixed_info_icon = _render_fixed_budget_info_icon(s.get("fixed_budget_items", {}))
     return f"""
             <h2 id="effort-estimates" style="font-size: 1.5rem; font-weight: 700; color: #102E46; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <span style="background: #E0F2FE; color: #0284C7; padding: 4px 10px; border-radius: 6px; font-size: 0.9rem;">Section B</span>
@@ -1161,31 +1120,9 @@ def render_overview_section_b_html(assessment: Dict[str, Any]) -> str:
 
             <div class="effort-cards">
 {_OVERVIEW_EFFORT_CARD_TOTAL_HTML}
-                <div style="background: white; padding: 18px; border-radius: 12px; border-top: 4px solid #FF9F36; box-shadow: 0 2px 4px rgba(0,0,0,0.05);">
-                    <div style="font-size: 0.78rem; color: #64748B; font-weight: 600; text-transform: uppercase; display: flex; align-items: center;">
-                        Fixed Budget{fixed_info_icon}
-                    </div>
-{_OVERVIEW_FIXED_BUDGET_VALUE_HTML}
-                    {workload_subtitle}
+                <div class="effort-card">
+{_OVERVIEW_FIXED_BUDGET_VALUE_HTML.replace("/*__FIXED_INFO_ICON__*/", fixed_info_icon)}
                 </div>
-            </div>
-
-            <h3 style="font-size: 1.1rem; font-weight: 700; color: #102E46; margin-bottom: 12px;">Objects by complexity band</h3>
-            <div class="effort-table-wrap">
-                <table class="effort-table">
-                    <thead>
-                        <tr>
-                            <th>Object Type</th>
-                            <th class="ctr">Total</th>
-                            <th class="ctr">Critical</th>
-                            <th class="ctr">High</th>
-                            <th class="ctr">Medium</th>
-                            <th class="ctr">Low</th>
-                            <th class="ctr">% Fully Converted</th>
-                        </tr>
-                    </thead>
-                    <tbody>{ddl_rows}</tbody>
-                </table>
             </div>
 
             <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: 10px; padding: 16px 20px; margin-bottom: 40px;">
@@ -1199,20 +1136,6 @@ def render_overview_section_b_html(assessment: Dict[str, Any]) -> str:
                 </a>
             </div>
     """
-
-
-def _publishes_fully_converted(ddl_summary: Dict[str, Dict[str, Any]]) -> bool:
-    """Whether the artifact's shares count fully converted objects.
-
-    An artifact written before ``fully_converted`` derived ``pct_auto`` from
-    converted objects, so its shares are shown as unknown rather than relabelled.
-    """
-    return all("fully_converted" in stats for stats in ddl_summary.values())
-
-
-def _ddl_share_cell(st: Dict[str, Any], shares_known: bool) -> str:
-    """One type's % Fully Converted cell. A type with nothing priced has no share."""
-    return f"{st['pct_auto'] * 100:.1f}%" if shares_known and st["total"] else "\u2014"
 
 
 def _repeated_ewi_legend(repetition: Dict[str, Any]) -> str:

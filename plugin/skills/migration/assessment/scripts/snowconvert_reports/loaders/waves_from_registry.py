@@ -55,11 +55,9 @@ MOCK_PARTITION_NUMBER = 1
 MOCK_PARTITION_TYPE = "regular"
 
 
-def _is_udf_helper(entry: dict) -> bool:
+def is_udf_helper(entry: dict) -> bool:
     """True when the entry is a Snowflake-side UDF helper (no real source)."""
-    converted = (
-        entry.get("files", {}).get("converted", {}).get("path", "") or ""
-    )
+    converted = ((entry.get("files") or {}).get("converted") or {}).get("path") or ""
     return UDF_HELPER_PATH_MARKER in converted
 
 
@@ -281,6 +279,23 @@ def _build_object(
     }
 
 
+def is_wave_plan_entry(entry: dict) -> bool:
+    """Whether *entry* is one of the wave plan's ``objects[]`` (temp-table stubs
+    are already dropped by :func:`load_registry_entries`)."""
+    return (
+        bool(entry.get("inScope"))
+        and (_source_or_target(entry).get("objectType") or "").lower() not in SKIP_OBJECT_TYPES
+        and not is_udf_helper(entry)
+        and not _is_non_toplevel_other(entry)
+    )
+
+
+def wave_plan_object_type(entry: dict) -> str:
+    """The object type the wave plan reads for *entry*: its source block's, or
+    its target's when it has no source."""
+    return _source_or_target(entry).get("objectType") or ""
+
+
 def synthesize_waves_json(registry_dir: Path | str) -> dict[str, Any]:
     """Build a waves-JSON-compatible dict from the registry on disk.
 
@@ -293,14 +308,7 @@ def synthesize_waves_json(registry_dir: Path | str) -> dict[str, Any]:
     entries = load_registry_entries(registry_dir)
     id_map = build_id_to_name_map(entries)
 
-    valid_entries = [
-        e
-        for e in entries
-        if e.get("inScope")
-        and (_source_or_target(e).get("objectType") or "").lower() not in SKIP_OBJECT_TYPES
-        and not _is_udf_helper(e)
-        and not _is_non_toplevel_other(e)
-    ]
+    valid_entries = [e for e in entries if is_wave_plan_entry(e)]
 
     valid_entries.sort(
         key=lambda e: (

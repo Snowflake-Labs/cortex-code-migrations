@@ -299,8 +299,9 @@ The `icebergConfig` at the table level is **merged** with `defaultTableConfigura
 
 | Property | Type | Required | Description |
 |----------|------|----------|-------------|
-| `strategy` | `"regular"` \| `"unload"` \| `"write_nos"` \| `"dbms_cloud"` \| `"cet_as"` \| `"export_data"` \| `"cloud_direct"` | Yes | `"regular"` is the default. `"unload"` is Redshift-only, `"write_nos"` Teradata-only, `"dbms_cloud"` Oracle-only, `"export_data"` BigQuery-only; `"cet_as"` is SQL Server and Azure Synapse; `"cloud_direct"` is every dialect except BigQuery. `"tpt"` is accepted as a legacy alias for `"regular"` (TPT is selected from the worker's `tpt_*` fields, not here). Per-dialect setup: [extraction-strategies-reference.md](./extraction-strategies-reference.md) and [`worker-config-reference.md`](../../../../data-infrastructure/references/worker-config-reference.md). |
-| `externalStage` | String | Every strategy except `regular` (and its `tpt` alias) | Snowflake external stage (e.g. `MY_DB.MY_SCHEMA.S3_STAGE`), exactly three identifier segments. Omitting it fails workflow parsing, not the run. |
+| `strategy` | `"regular"` \| `"unload"` \| `"write_nos"` \| `"dbms_cloud"` \| `"cet_as"` \| `"export_data"` \| `"cloud_direct"` \| `"prestaged"` | Yes | `"regular"` is the default. `"unload"` is Redshift-only, `"write_nos"` Teradata-only, `"dbms_cloud"` Oracle-only, `"export_data"` BigQuery-only; `"cet_as"` is SQL Server and Azure Synapse; `"cloud_direct"` is every dialect except BigQuery. `"prestaged"` (any dialect, native targets only) extracts nothing and loads Parquet files the user already put behind `externalStage`; see [Files the user already extracted](./extraction-strategies-reference.md#files-the-user-already-extracted-prestaged-any-dialect). `"tpt"` is accepted as a legacy alias for `"regular"` (TPT is selected from the worker's `tpt_*` fields, not here). Per-dialect setup: [extraction-strategies-reference.md](./extraction-strategies-reference.md) and [`worker-config-reference.md`](../../../../data-infrastructure/references/worker-config-reference.md). |
+| `externalStage` | String | Every strategy except `regular` (and its `tpt` alias) | Snowflake external stage (e.g. `MY_DB.MY_SCHEMA.S3_STAGE`), exactly three identifier segments. Omitting it fails workflow parsing, not the run. A leading `@` (`@MY_DB.MY_SCHEMA.S3_STAGE`) is accepted too. |
+| `path` | String | No; `prestaged` only | Prefix under `externalStage` that holds the table's files. Defaults to the source table name. No whitespace, quotes, backslashes or semicolons, and not the stage root. |
 
 ```yaml
 extraction:
@@ -313,6 +314,11 @@ extraction:
 extraction:
   strategy: dbms_cloud
   externalStage: MY_DB.MY_SCHEMA.S3_EXTERNAL_STAGE
+
+extraction:
+  strategy: prestaged
+  externalStage: "@LANDING_DB.RAW.S3_EXPORT_STAGE"
+  path: exports/orders/
 ```
 
 ## SynchronizationStrategy

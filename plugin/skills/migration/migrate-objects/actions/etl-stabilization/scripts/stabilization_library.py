@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from path_resolver import iter_unit_files
+
 CODE_RE = re.compile(r"SSC-(?:EWI|FDM|PRF)-[A-Z0-9]+")
 
 
@@ -94,7 +96,7 @@ def apply_library(unit_dir: Path, lib: Path) -> dict:
     for e in entries:
         by_ewi.setdefault(e["ewi"], []).append(e)
 
-    for f in unit_dir.rglob("*.sql"):
+    for f in iter_unit_files(unit_dir, (".sql",)):
         rel = str(f.relative_to(unit_dir)).replace("\\", "/")
         if rel.startswith("stabilization/original/"):
             continue

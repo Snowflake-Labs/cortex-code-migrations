@@ -370,6 +370,36 @@ def generate_report(unit_path: Path, template_path: Path) -> Path:
     summary_cards += "</div>\n"
     summary_html = f"\n<h2>{section_num}. Executive Summary</h2>\n" + summary_cards
 
+    # Section: Stage-0 → residual burn-down (Wave-2 telemetry)
+    from timing import burn_down_summary  # local import keeps module load light
+
+    burn = burn_down_summary(unit_path)
+    section_num += 1
+    burn_rows = ""
+    for stage in burn.get("stages") or []:
+        burn_rows += (
+            f"<tr><td><code>{escape(str(stage.get('stage', '')))}</code></td>"
+            f"<td>{escape(str(stage.get('markers_in', '')))}</td>"
+            f"<td>{escape(str(stage.get('markers_out', '')))}</td>"
+            f"<td>{escape(str(stage.get('wall_ms', '')))}</td>"
+            f"<td>{escape(str(stage.get('agent_count', '')))}</td></tr>\n"
+        )
+    if not burn_rows:
+        burn_rows = "<tr><td colspan='5'>No phase timing.json files yet</td></tr>\n"
+    burn_html = f"""
+<h2>{section_num}. Stabilize Burn-Down</h2>
+<div class="stats-grid">
+{_build_stat_card(burn.get("markers_in", 0), "Markers In (S0)")}
+{_build_stat_card(burn.get("markers_out", 0), "Markers Out (S0)")}
+{_build_stat_card(f"{burn.get('burn_down_pct', 0)}%", "Stage-0 Burn-Down")}
+{_build_stat_card(f"{burn.get('total_wall_ms', 0)} ms", "Timed Stages Wall")}
+</div>
+<table>
+<tr><th>Stage</th><th>Markers In</th><th>Markers Out</th><th>Wall (ms)</th><th>Agents</th></tr>
+{burn_rows}
+</table>
+"""
+
     # Section: Phase Summary
     section_num += 1
     phase_rows = ""
@@ -538,6 +568,7 @@ def generate_report(unit_path: Path, template_path: Path) -> Path:
     body_content = (
         header_html
         + summary_html
+        + burn_html
         + phase_html
         + element_html
         + dbt_section

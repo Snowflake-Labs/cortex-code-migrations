@@ -57,7 +57,7 @@ has none, the connected catalog is the customer's live source: the tool skips
 DDL and fixture loading, records the object ready, and preserves its rows;
 `mode=load_only` is refused there and whenever there are no fixtures. A SQL
 Server testbed project gets an empty `AIMSBX_TB_*` source catalog per
-self-mapped entry at configure, so it loads there once every entry is rebound;
+entry not bound to an `AIMSBX_*` catalog at configure, so it loads there once every entry is rebound;
 elsewhere, or if a create failed, it stays preserved. The loader also refuses,
 before any delete, a table that holds rows testbed did not write: surface that
 refusal verbatim and stop, never retry with `--allow-existing-data`. Snowflake

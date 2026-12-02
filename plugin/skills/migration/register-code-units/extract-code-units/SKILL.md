@@ -234,21 +234,22 @@ yes/no — extras already collected that on the setup/register card.
   `configure(etl_platforms="<comma-separated values>")`. Then handle each picked platform.
 
 Never shorten, reword or drop an option's description: the "AI-First approach, not
-native support" sentence must reach the user on every AI-First option. Never name, as
-examples or suggestions, any ETL platform other than SSIS, Informatica PowerCenter,
-Apache Hop and Pentaho.
+native support" sentence must reach the user on every AI-First option, and "(Preview)" on
+IBM DataStage. Never name, as examples or suggestions, any ETL platform other than SSIS,
+Informatica PowerCenter, IBM DataStage, Apache Hop and Pentaho.
 
 <!-- platform-card:begin (must match chooseEtlPlatform in setup.json) -->
 > "Which ETL platform is your ETL code from? Select all that apply."
 >
 > - **SSIS**: SQL Server Integration Services .dtsx packages. Native support: converted directly, not through the AI-First approach.
 > - **Informatica PowerCenter**: PowerCenter XML repository exports. Native support: converted directly, not through the AI-First approach.
+> - **IBM DataStage (Preview)**: DataStage .dsx job exports (parallel and sequence jobs). Native support (Preview): converted directly to dbt projects orchestrated by Snowflake tasks, not through the AI-First approach.
 > - **Apache Hop (AI-First, not native support)**: Hop pipelines and workflows (.hpl, .hwf). AI-First approach, not native support: a model-assisted conversion with narrower coverage than SSIS and Informatica PowerCenter; each converted job is trusted only after it passes validation against the original.
 > - **Pentaho (AI-First, not native support)**: Pentaho transformations and jobs (.ktr, .kjb). AI-First approach, not native support: a model-assisted conversion with narrower coverage than SSIS and Informatica PowerCenter; each converted job is trusted only after it passes validation against the original.
 > - **Another ETL platform (AI-First, not native support)**: Any other ETL tool; you name it next. AI-First approach, not native support: a model-assisted conversion with narrower coverage than SSIS and Informatica PowerCenter; each converted job is trusted only after it passes validation against the original.
 <!-- platform-card:end -->
 
-- **SSIS / Informatica Power Center:** ask for the ETL folder path and
+- **SSIS / Informatica Power Center / IBM DataStage:** ask for the ETL folder path and
   run (do **not** pass `--overwrite` — the extracted SQL is already in `source/`):
 
   ```bash
@@ -266,8 +267,8 @@ Apache Hop and Pentaho.
   says before you go on.
 
 - **Apache Hop / Pentaho / Another ETL platform:** these files never go through `scai code add` —
-  the native `EtlFileClassifier` under `source/_etl/` only understands SSIS and
-  Informatica PowerCenter. Instead:
+  the native `EtlFileClassifier` under `source/_etl/` only understands SSIS,
+  Informatica PowerCenter and IBM DataStage. Instead:
   1. For **Apache Hop** or **Pentaho**, the slug is `hop` or `pentaho`; check it against
      the files (`.hpl` / `.hwf` are `hop`, `.ktr` / `.kjb` are `pentaho`), and when the
      folder holds both, register each set separately. For **Another ETL platform**, ask

@@ -58,21 +58,20 @@ If the strategy was already chosen (e.g. a prior migration set it lazily), the f
 
 ### Target table type before extraction
 
-For Redshift, Teradata, SQL Server, Azure Synapse, and BigQuery the wizard asks the **target table type** (native vs Iceberg)
-**before** the extraction strategy, because Iceberg narrows which extraction methods are valid: an
-Iceberg target loads from external cloud storage, so only cloud strategies that unload Parquet there are
-offered (SQL Server → `cet_as` / `cloud_direct`, Synapse → `cet_as` / `cloud_direct`, Redshift → `unload` / `cloud_direct`, Teradata →
-`write_nos` / `cloud_direct`, BigQuery → `export_data` only) — worker reads (`odbc`, `bcp`, `regular`) are not. Iceberg is valid
+For Redshift, Teradata, SQL Server, Azure Synapse, BigQuery, and PostgreSQL the wizard asks the **target table type** (native vs Iceberg)
+**before** the extraction strategy: Iceberg loads from external cloud storage, so only cloud
+strategies that unload Parquet there are offered (SQL Server and Synapse → `cet_as` / `cloud_direct`, Redshift → `unload` / `cloud_direct`, Teradata →
+`write_nos` / `cloud_direct`, BigQuery → `export_data` only, PostgreSQL → `cloud_direct` only) — worker reads (`odbc`, `bcp`, `pg_copy`, `regular`) are not. Iceberg is valid
 only when the source object is fully relational; if the source is itself an Iceberg (or
-external / catalog-backed) table, do not continue. Other dialects skip the table-type question and go
-straight to their extraction ladder.
+external / catalog-backed) table, do not continue. Other dialects skip the table-type question.
 
 Make the Iceberg support boundary explicit when presenting the choice: the supported Iceberg target is a
 **Snowflake-managed Iceberg table (spec v2 or v3) on an external volume** with `storageMode: compatible`
 (or `native` on v3) — external / AWS-Glue / other catalogs are not supported. If that is not what the user wants, they should
 pick **native** tables. When the user picks Iceberg the wizard then asks the **spec** (v2 default, or v3)
 and, after the extraction strategy, the **load mode** (`ADD_FILES_COPY` default, or `FULL_INGEST`); both
-persist to `plugin.yml` (`data_migration_iceberg_spec` / `data_migration_load_mode`).
+persist to `plugin.yml` (`data_migration_iceberg_spec` / `data_migration_load_mode`). PostgreSQL
+offers only v2 and `ADD_FILES_COPY`.
 
 ### Extraction prerequisite contract
 
@@ -82,9 +81,9 @@ be met. Do not infer readiness from table size and do not silently choose the fi
 cannot confirm the preferred method, walk down to the next option.
 
 This selection is an **attestation**, not a live probe. For a server/cloud method (`unload`,
-`write_nos`, `dbms_cloud`, `cet_as`, `export_data`, `cloud_direct`), the later
+`write_nos`, `dbms_cloud`, `cet_as`, `export_data`, `cloud_direct`, `prestaged`), the later
 `migrate_data(mode="setup")` call needs the fully-qualified Snowflake `external_stage` the first time
-and writes it with the strategy; re-runs inherit whatever the workflow already records. Setup then runs
+and writes it with the strategy; re-runs reuse it. Setup then runs
 Data Doctor for evidence; `migrate_data(mode="run")` validates the workflow again and fails closed
 before dispatch. Worker methods (`odbc`, `bcp`, `pg_copy`, `tpt`) persist as the method but write
 workflow strategy `regular`; `data_infrastructure(mode="up")` applies their TOML flag.

@@ -55,7 +55,7 @@ after the fan-out).
 ```
 
 Data Lineage adds `manifest`; the lineage search adds `wave_plan` (null),
-`catalog`, `context` and `top_use_cases`; the context pass adds `context_md`.
+`catalog`, `context` and `top_use_cases`.
 After a Task dispatch, call
 `hub(mode="wait", confirm=true, cursor=<last>)`. Do not end the parent turn.
 The parent reports each analysis as it finishes (see SKILL.md Step 5).
@@ -466,41 +466,25 @@ The last part of the assessment, after the CLI fan-out and every LLM child
 has returned. It
 reads the exclusion findings and Power BI dependencies the earlier steps wrote.
 `waves plan` writes `wave-plan.json` for the dashboard and does not write
-`planning.wave` or `planning.waveRank`; size-based waves do. It is one
-command, three agents and a merge:
+`planning.wave` or `planning.waveRank`; size-based waves do. It is two
+commands, two agents and a merge:
 
 1. **Size-based waves**: the parent runs `scai assessment waves` from
    `project_dir`, with no options. It writes `planning.wave` and
    `planning.waveRank` on every deployable object, in category packs of about
    100–200 objects. When it fails, add its error to the Business use cases
    row and continue.
-2. **Context pass**, alone. Wait for it.
+2. **Anchors**: the parent runs `scai assessment waves anchors --json` from
+   `project_dir`, once. Both searches read the `anchors.json` it writes. When
+   it fails, fail the Business use cases row with its error.
 3. **Lineage search** and **other-objects search**, together in one message.
    Wait for both.
 4. **Merge, build and plan**: the parent runs it, below, and turns the result
    into the Business use cases row.
 
-Both searches read the `anchors.json` and `assessment-context-ai.md` the
-context pass wrote. Only the lineage search runs `waves catalog` and
-`waves use-cases`; the other-objects search writes its own draft and runs no
-waves command that writes a file.
-
-Context pass:
-
-```text
-Read and follow plugin/skills/migration/assessment/business-use-cases/references/context-pass.md.
-You are a non-interactive sub-agent. Do not ask questions.
-Context:
-- project_dir: <abs_path>
-- assessment_skill_dir: <abs_path to the directory the assessment SKILL.md lives in>
-Call configure(project_dir); if it cannot be called, return error and stop.
-From project_dir run scai assessment waves anchors --json once, summarize where
-the data goes with business-use-cases/scripts/catalog_draft.py lineage (uv run
---project <assessment_skill_dir>), read the code freely under source/, and
-write artifacts/assessment/assessment-context-ai.md with the sections the
-reference lists. Never copy a command, password, connection string or host
-name into it. Return the reference's JSON.
-```
+Only the lineage search runs `waves catalog` and `waves use-cases`; the
+other-objects search writes its own draft and runs no waves command that writes
+a file.
 
 Lineage search:
 
@@ -511,15 +495,14 @@ You are a non-interactive sub-agent. Do not ask questions.
 Context:
 - project_dir: <abs_path>
 - assessment_skill_dir: <abs_path to the directory the assessment SKILL.md lives in>
-- context_md: <project_dir>/artifacts/assessment/assessment-context-ai.md
 - context (optional; absolute paths, read in place, never copied; send only the
   kinds the user was asked, taken from business_use_cases.context):
     scheduler: {mode: have_files | skip | later, paths: [...]}   # Informatica in scope
     agent_jobs: {mode: have_files | skip | later, paths: [...]}  # SSIS in scope
     usage: {mode: have_files | skip | later, paths: [...]}
 Call configure(project_dir); if it cannot be called, return error and stop.
-Do not run scai assessment waves anchors: the context pass did, and the
-other-objects search is reading anchors.json. Read context_md in full, follow
+Do not run scai assessment waves anchors: the parent did, and the
+other-objects search is reading anchors.json. Follow
 business-use-cases/references/context-review.md for every provided context
 path, see where the data goes with business-use-cases/scripts/catalog_draft.py
 lineage, read the landing objects with catalog_draft.py landing and groups and
@@ -553,9 +536,8 @@ You are a non-interactive sub-agent. Do not ask questions.
 Context:
 - project_dir: <abs_path>
 - assessment_skill_dir: <abs_path to the directory the assessment SKILL.md lives in>
-- context_md: <project_dir>/artifacts/assessment/assessment-context-ai.md
 Call configure(project_dir); if it cannot be called, return error and stop.
-Read context_md in full. Page the groups no exit or report backs with
+Page the groups no exit or report backs with
 business-use-cases/scripts/catalog_draft.py unevidenced (uv run --project
 <assessment_skill_dir>), read their code with catalog_draft.py landing,
 scai assessment waves query flow and their sources, and deduce what they do.
@@ -569,8 +551,7 @@ waves catalog, waves use-cases or waves plan. Return the reference's JSON.
 Merge, build and plan, run by the parent from `project_dir` once both searches
 have returned:
 
-1. When the context pass returned `error`, still dispatch both searches; they
-   work without `context_md`. When the lineage search returned `error`, skip
+1. When the lineage search returned `error`, skip
    the merge and fail the Business use cases row with its error. When the
    other-objects search returned `error` or wrote no draft, skip steps 2 and 3
    and plan the lineage catalog as it is; say so in the row.
@@ -623,8 +604,8 @@ have returned:
 5. **JSON return only** — free-form text in the report is harder to consume
    reliably.
 6. **Business use cases last.** After the CLI fan-out and every other LLM
-   child has returned, run `scai assessment waves`, then dispatch the
-   context pass in a message of its own; then both searches together; then
+   child has returned, run `scai assessment waves`, then
+   `scai assessment waves anchors`; then dispatch both searches together; then
    merge and plan yourself. Nothing else runs beside them.
 
 After a Task dispatch, call `hub(mode="wait", confirm=true, cursor=<last>)`.

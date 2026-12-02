@@ -30,6 +30,32 @@ class TestTiming(unittest.TestCase):
             self.assertEqual(data["markers_in"], 3)
             self.assertEqual(data["proposal"], "performance-improvement-proposal")
 
+    def test_burn_down_summary(self) -> None:
+        from timing import burn_down_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            write_timing(unit, "S0-prepass", wall_ms=10.0, markers_in=46, markers_out=28)
+            write_timing(unit, "planning-init", wall_ms=1.0, markers_in=46, markers_out=28)
+            write_timing(unit, "final-validation", wall_ms=5.0, markers_in=28, markers_out=0)
+            summary = burn_down_summary(unit)
+            self.assertEqual(summary["markers_in"], 46)
+            self.assertEqual(summary["markers_out"], 28)
+            self.assertEqual(summary["cleared"], 18)
+            self.assertAlmostEqual(summary["burn_down_pct"], 39.1, places=1)
+            self.assertEqual(len(summary["stages"]), 3)
+            self.assertGreater(summary["total_wall_ms"], 0)
+
+    def test_burn_down_without_s0_timing_is_zero(self) -> None:
+        from timing import burn_down_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            write_timing(unit, "planning-init", wall_ms=1.0, markers_in=3, markers_out=3)
+            summary = burn_down_summary(unit)
+            self.assertEqual(summary["markers_in"], 0)
+            self.assertEqual(summary["burn_down_pct"], 0.0)
+
 
 class TestBatchUpdate(unittest.TestCase):
     def test_batch_update_one_lock(self) -> None:

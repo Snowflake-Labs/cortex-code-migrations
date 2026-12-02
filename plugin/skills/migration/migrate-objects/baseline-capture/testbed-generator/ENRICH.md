@@ -37,7 +37,7 @@ a sibling.
 | `fk`, `join_edge` | `structural/fk_chains.md`; peer-attribute joins → `structural/correlated_groups.md` |
 | compound `branch_predicate` (cross-table) | `structural/correlated_groups.md` |
 | anti-join `branch_predicate` (`NOT EXISTS` / `LEFT JOIN … IS NULL`) | `structural/anti_join_tables.md` |
-| date-column pairs | `structural/temporal_alignment.md` |
+| `date_pair`, column-vs-column date `branch_predicate` | `structural/temporal_alignment.md`; confirm or omit each row, never invent a pair no row offers |
 | `branch_predicate` (value arm) | `value/branch_values.md` |
 | `enum_domain` (undeclared) | `value/inferred_enum.md`; unclassifiable residue → `value/flag_for_llm.md` |
 | `check` / lookup floors | `value/must_include.md` |

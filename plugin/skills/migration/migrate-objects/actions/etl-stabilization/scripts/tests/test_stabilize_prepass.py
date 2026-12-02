@@ -10,6 +10,7 @@ from pathlib import Path
 from helpers import SCRIPTS_DIR
 
 sys.path.insert(0, str(SCRIPTS_DIR))
+from path_resolver import iter_unit_files  # noqa: E402
 from stabilize_prepass import run_prepass  # noqa: E402
 
 FDM_MARKER = (
@@ -103,6 +104,28 @@ class TestStabilizePrepass(unittest.TestCase):
             self.assertTrue(receipt["early_exit"])
             disk = json.loads((unit / "stabilization" / "planning" / "prepass_receipt.json").read_text())
             self.assertEqual(disk["rewriters"]["applied_count"], 0)
+
+
+class TestIterUnitFiles(unittest.TestCase):
+    def test_skips_unit_root_stabilization_but_not_nested_dirs_of_that_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            _write_sql(unit, "pkg.sql", "SELECT 1;\n")
+            _write_sql(unit, "models/stabilization/keep.sql", "SELECT 2;\n")
+            _write_sql(unit, "stabilization/original/pkg.sql", "SELECT 3;\n")
+            _write_sql(unit, "stabilization/tests/t.sql", "SELECT 4;\n")
+            (unit / "notes.txt").write_text("x", encoding="utf-8")
+            found = sorted(str(p.relative_to(unit)).replace("\\", "/") for p in iter_unit_files(unit, (".sql",)))
+            self.assertEqual(found, ["models/stabilization/keep.sql", "pkg.sql"])
+
+    def test_prepass_counts_ignore_the_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            _write_sql(unit, "pkg.sql", SSIS0004_THEN_HARD)
+            first = run_prepass(unit, apply_library_entries=False)
+            second = run_prepass(unit, apply_library_entries=False)
+            self.assertEqual(first["markers_in"], second["markers_in"])
+            self.assertEqual(first["inventory"]["files_scanned"], second["inventory"]["files_scanned"])
 
 
 if __name__ == "__main__":

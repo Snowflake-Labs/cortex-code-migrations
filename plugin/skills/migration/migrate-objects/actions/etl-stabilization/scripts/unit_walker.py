@@ -12,8 +12,10 @@ import json
 import os
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 
 def now_iso() -> str:
@@ -35,13 +37,11 @@ def load_claims(etl_root: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def save_claims(etl_root: Path, data: dict) -> None:
-    """Atomic write under an exclusive lock file."""
-    data["updated_at"] = now_iso()
-    path = claims_path(etl_root)
+@contextmanager
+def _exclusive_lock(etl_root: Path) -> Iterator[None]:
+    """Exclusive create-or-wait lock via O_EXCL (portable, no fcntl required)."""
     lock = _lock_path(etl_root)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    # Exclusive create-or-wait lock via O_EXCL loop (portable, no fcntl required).
     deadline = time.time() + 30
     while True:
         try:
@@ -54,14 +54,29 @@ def save_claims(etl_root: Path, data: dict) -> None:
                 raise TimeoutError(f"timed out waiting for {lock}")
             time.sleep(0.05)
     try:
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        yield
     finally:
         try:
             lock.unlink()
         except FileNotFoundError:
             pass
+
+
+def save_claims(etl_root: Path, data: dict, *, already_locked: bool = False) -> None:
+    """Atomic write. When already_locked, caller holds `_exclusive_lock`."""
+
+    def _write() -> None:
+        data["updated_at"] = now_iso()
+        path = claims_path(etl_root)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+    if already_locked:
+        _write()
+        return
+    with _exclusive_lock(etl_root):
+        _write()
 
 
 def list_units(etl_root: Path) -> list[Path]:
@@ -76,8 +91,13 @@ def list_units(etl_root: Path) -> list[Path]:
     return units
 
 
-def claim_unit(etl_root: Path, unit: Path, *, worker: str, lease_s: int = 3600) -> bool:
-    data = load_claims(etl_root)
+def _try_claim_locked(
+    data: dict,
+    unit: Path,
+    *,
+    worker: str,
+    lease_s: int,
+) -> bool:
     key = unit.name
     now = time.time()
     existing = data["claims"].get(key)
@@ -85,7 +105,9 @@ def claim_unit(etl_root: Path, unit: Path, *, worker: str, lease_s: int = 3600) 
         status = existing.get("status")
         if status == "done":
             return False
-        if existing.get("expires_at", 0) > now and existing.get("worker") != worker:
+        # Any unexpired claim is exclusive — including the same worker name
+        # (two processes under $USER must pass distinct --worker ids).
+        if existing.get("expires_at", 0) > now:
             return False
     data["claims"][key] = {
         "worker": worker,
@@ -94,37 +116,56 @@ def claim_unit(etl_root: Path, unit: Path, *, worker: str, lease_s: int = 3600) 
         "expires_at": now + lease_s,
         "status": "claimed",
     }
-    save_claims(etl_root, data)
     return True
 
 
+def claim_unit(etl_root: Path, unit: Path, *, worker: str, lease_s: int = 3600) -> bool:
+    with _exclusive_lock(etl_root):
+        data = load_claims(etl_root)
+        if not _try_claim_locked(data, unit, worker=worker, lease_s=lease_s):
+            return False
+        save_claims(etl_root, data, already_locked=True)
+        return True
+
+
 def release_unit(etl_root: Path, unit: Path, worker: str, status: str = "done") -> None:
-    data = load_claims(etl_root)
-    key = unit.name
-    c = data["claims"].get(key)
-    if c and c.get("worker") == worker:
-        c["status"] = status
-        # Keep done claims non-claimable; only free the lease for abandoned work.
-        if status == "done":
-            c["expires_at"] = time.time() + 10**9
-        else:
-            c["expires_at"] = time.time()
-        c["released_at"] = now_iso()
-    save_claims(etl_root, data)
+    with _exclusive_lock(etl_root):
+        data = load_claims(etl_root)
+        key = unit.name
+        c = data["claims"].get(key)
+        if c and c.get("worker") == worker:
+            c["status"] = status
+            # Keep done claims non-claimable; only free the lease for abandoned work.
+            if status == "done":
+                c["expires_at"] = time.time() + 10**9
+            else:
+                c["expires_at"] = time.time()
+            c["released_at"] = now_iso()
+            save_claims(etl_root, data, already_locked=True)
 
 
 def resolve_worker(worker: str | None) -> str:
-    return worker or os.environ.get("USER") or f"walker-{uuid.uuid4().hex[:8]}"
+    """Stable id for this claim/release pair. Never default to $USER alone —
+    parallel agents under one login would collide; pass --worker per agent.
+    """
+    if worker:
+        return worker
+    return f"walker-{uuid.uuid4().hex[:8]}"
 
 
 def claim_batch(etl_root: Path, *, max_units: int, worker: str | None = None) -> tuple[str, list[str]]:
     worker_id = resolve_worker(worker)
     claimed: list[str] = []
-    for unit in list_units(etl_root):
-        if len(claimed) >= max_units:
-            break
-        if claim_unit(etl_root, unit, worker=worker_id):
-            claimed.append(str(unit))
+    # Hold the lock across the whole batch so two workers cannot race on the same units.
+    with _exclusive_lock(etl_root):
+        data = load_claims(etl_root)
+        for unit in list_units(etl_root):
+            if len(claimed) >= max_units:
+                break
+            if _try_claim_locked(data, unit, worker=worker_id, lease_s=3600):
+                claimed.append(str(unit))
+        if claimed:
+            save_claims(etl_root, data, already_locked=True)
     return worker_id, claimed
 
 

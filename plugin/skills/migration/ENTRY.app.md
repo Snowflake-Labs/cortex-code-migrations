@@ -107,11 +107,12 @@ Match the user's request to the most relevant skill and load it.
 - **register-code-units** — router for getting source code into the project → `./register-code-units/SKILL.md`
   - **extract-code-units** — extract DDL/code from a connected source database → `./register-code-units/extract-code-units/SKILL.md`
   - **add-code-units** — import local SQL files into the project → `./register-code-units/add-code-units/SKILL.md`
+  - **ssas** (optional) — convert an SSAS Multidimensional cube (`.dwproj`, `.cube`/`.dim`/`.dsv`, `.xmla`, `.asdatabase`) to Snowflake views + semantic views. Register it with `./register-code-units/add-code-units/ssas.md`; `./ssas/SKILL.md` then runs automatically. Not part of the main flow: offer it only when the user has a cube. Triggers: ssas, analysis services, olap cube, multidimensional, dwproj, mdx
 - **convert** — convert source → Snowflake SQL (incl. optional Power BI `.pbit` and Tableau `.twb`/`.tds` repointing) → `./convert/SKILL.md`
   - **code-conversion-only** — convert local source files for code-conversion-only source systems (incl. optional Power BI `.pbit` repointing) → `./code-conversion-only/SKILL.md`
   - **powerbi-repointing** — collect `.pbit` folder path and `--powerbi-repointing` flag for Power BI repointing → `./powerbi-repointing/SKILL.md`
   - **tableau-repointing** — collect `.twb`/`.tds` folder path and `--tableauRepointing` flag for Tableau repointing. Triggers: tableau, tableau migration, tableau repointing, migrate tableau, repoint tableau → `./tableau-repointing/SKILL.md`
-  - **dbt-consolidation** — before SSIS or Informatica dbt conversion, ask one question about consolidating projects and models by package/folder, consolidating SSIS or Informatica into one dbt project, or retaining the per-Data-Flow/per-mapping layout; use `--consolidate-dbt-projects`, or `--consolidate-as-single-dbt-project` when SSIS-only or Informatica-only chose the single-project layout → `./dbt-consolidation/SKILL.md`
+  - **dbt-consolidation** — before SSIS, Informatica or IBM DataStage dbt conversion, ask one question about consolidating projects and models by package/folder/DataStage project, consolidating SSIS or Informatica into one dbt project, or retaining the per-Data-Flow/per-mapping/per-parallel-job layout; use `--consolidate-dbt-projects`, or `--consolidate-as-single-dbt-project` when SSIS-only or Informatica-only chose the single-project layout → `./dbt-consolidation/SKILL.md`
 - **assessment** — analyze workloads: waves, object exclusion, dynamic SQL, ETL → `./assessment/SKILL.md`
 
 ### Migration & validation

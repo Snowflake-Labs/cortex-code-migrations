@@ -1,7 +1,7 @@
 # Other objects search
 
-The third business use case agent. It runs beside the lineage search, after the
-context pass, and looks where landing evidence cannot: the anchor groups no
+The second business use case agent. It runs beside the lineage search, after the
+parent has run `scai assessment waves anchors`, and looks where landing evidence cannot: the anchor groups no
 export, file, mail, feed or report backs. Those groups often hold real outcomes
 whose consumer is outside the drop (a BI tool nobody exported, a team reading a
 table directly), and a lineage search leaves them unplaced because nothing
@@ -16,30 +16,28 @@ lineage use case already holds, and builds the catalog.
 ## Steps
 
 1. Call `configure(project_dir=...)`. If it fails, return `error`.
-2. Read `artifacts/assessment/assessment-context-ai.md` in full. It names the
-   subject areas, the scratch areas and what the code cannot show.
-3. List what no evidence backs, most members first, and page it to the end:
+2. List what no evidence backs, most members first, and page it to the end:
 
    ```bash
    uv run --project "<assessment_skill_dir>" python \
      "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" unevidenced --offset 0 --limit 25
    ```
 
-4. For each group, largest first, read its code:
+3. For each group, largest first, read its code:
    `catalog_draft.py landing --group <key>`, `scai assessment waves query flow
    --id <landing object id> --json`, then the sources of its scripts, jobs,
    procedures and views: header comments, the tables they write, the columns
    they compute, the filters and joins. Deduce what the group produces and for
    whom. Group landing objects that serve one outcome, across folders and
    schemas, as the lineage search does.
-5. Write the draft, then check it, and fix every problem, at most three rounds:
+4. Write the draft, then check it, and fix every problem, at most three rounds:
 
    ```bash
    uv run --project "<assessment_skill_dir>" python \
      "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" check-ai
    ```
 
-6. Return.
+5. Return.
 
 ## What can be a use case here
 

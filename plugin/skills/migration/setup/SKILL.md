@@ -289,7 +289,7 @@ pending — do not invent completion from chat history.
 | — | data-validation-setup | `./data-validation/SKILL.md` |
 | — | l3-pushdown-setup | `./data-validation/l3-pushdown/SKILL.md` |
 | — | data-infrastructure-teardown | `../data-infrastructure/teardown/SKILL.md` |
-| — | discover-extras (custom assets the engine doesn't generate — FiveTran, SSAS, Oracle PACKAGE, scripts) | `./discover-extras/SKILL.md` |
+| — | discover-extras (custom assets the engine doesn't generate — FiveTran, SSAS Tabular, Oracle PACKAGE, scripts) | `./discover-extras/SKILL.md` |
 
 ## Rules
 
