@@ -21,6 +21,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from backup_unit import snapshot_unit
+from dispositions import annotate_entry, dbt_residual, hard_codes, reason_for, summarize
+from path_resolver import iter_unit_files
 from timing import stage_timer, write_timing
 
 
@@ -68,19 +70,13 @@ INFORMATIONAL_FDM = {
     "SSC-FDM-0137",
 }
 
-HARD_RESIDUAL = {
-    "SSC-EWI-SSIS0002",
-    "SSC-EWI-SSIS0013",
-    "SSC-EWI-SSIS0053",
-    "SSC-EWI-SSIS0004",
-    "SSC-EWI-SSIS0044",
-    "SSC-EWI-SSIS0046",
-}
+# Derived from the disposition table (dispositions.py); no hand-kept list.
+HARD_RESIDUAL = set(hard_codes("ssis"))
 
 
 def count_resolve(root: Path) -> int:
     n = 0
-    for f in root.rglob("*.sql"):
+    for f in iter_unit_files(root, (".sql",)):
         if "stabilization/original" in str(f).replace("\\", "/"):
             continue
         n += f.read_text(errors="ignore").count("!!!RESOLVE EWI!!!")
@@ -92,11 +88,7 @@ def inventory(unit_dir: Path) -> dict:
     resolve = 0
     files = []
     dbt_projects = []
-    for f in unit_dir.rglob("*"):
-        if not f.is_file():
-            continue
-        if f.suffix.lower() not in {".sql", ".yml", ".yaml"}:
-            continue
+    for f in iter_unit_files(unit_dir, (".sql", ".yml", ".yaml")):
         rel = str(f.relative_to(unit_dir)).replace("\\", "/")
         if rel.startswith("stabilization/original/"):
             continue
@@ -122,7 +114,7 @@ def classify_and_strip(unit_dir: Path) -> dict:
     residual = []
     applied = []
 
-    for f in unit_dir.rglob("*.sql"):
+    for f in iter_unit_files(unit_dir, (".sql",)):
         rel = str(f.relative_to(unit_dir)).replace("\\", "/")
         if rel.startswith("stabilization/original/"):
             continue
@@ -164,11 +156,11 @@ def classify_and_strip(unit_dir: Path) -> dict:
                 elif any(c in HARD_RESIDUAL for c in codes):
                     out.append(block)
                     disposition["residual_hard"] += 1
-                    residual.append({"file": rel, "codes": codes, "reason": "hard_ewi"})
+                    residual.append({"file": rel, "codes": codes, "reason": reason_for(codes)})
                 else:
                     out.append(block)
                     disposition["residual_unknown"] += 1
-                    residual.append({"file": rel, "codes": codes or ["UNKNOWN"], "reason": "unknown"})
+                    residual.append({"file": rel, "codes": codes or ["UNKNOWN"], "reason": reason_for(codes)})
                 i = j
             else:
                 out.append(line)
@@ -188,7 +180,7 @@ def collect_residual(unit_dir: Path) -> list[dict]:
     """Remaining !!!RESOLVE EWI!!! markers, keyed by file and marker line."""
     residual: list[dict] = []
     seen: set[tuple[str, str]] = set()
-    for f in unit_dir.rglob("*.sql"):
+    for f in iter_unit_files(unit_dir, (".sql",)):
         rel = str(f.relative_to(unit_dir)).replace("\\", "/")
         if rel.startswith("stabilization/original/"):
             continue
@@ -200,14 +192,16 @@ def collect_residual(unit_dir: Path) -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
-            codes = CODE_RE.findall(line)
+            codes = list(dict.fromkeys(CODE_RE.findall(line)))
             residual.append(
-                {
-                    "file": rel,
-                    "codes": list(dict.fromkeys(codes)) or ["UNKNOWN"],
-                    "reason": "hard_ewi" if any(c in HARD_RESIDUAL for c in codes) else "unknown",
-                    "marker": marker,
-                }
+                annotate_entry(
+                    {
+                        "file": rel,
+                        "codes": codes or ["UNKNOWN"],
+                        "reason": reason_for(codes),
+                        "marker": marker,
+                    }
+                )
             )
     return residual
 
@@ -245,6 +239,7 @@ def run_prepass(unit_dir: Path, *, apply_library_entries: bool = True) -> dict:
             "library_applied": len(lib.get("applied", [])),
         }
 
+        residual = collect_residual(unit_dir)
         receipt = {
             "proposal": "performance-improvement-proposal",
             "unit_dir": str(unit_dir),
@@ -264,7 +259,9 @@ def run_prepass(unit_dir: Path, *, apply_library_entries: bool = True) -> dict:
                 "applied_count": len(lib.get("applied", [])),
                 "misses": len(lib.get("misses", [])),
             },
-            "residual": collect_residual(unit_dir),
+            "residual": residual,
+            "summary": summarize(residual),
+            "dbt_residual": dbt_residual(residual, inv["dbt_projects"]),
             "agent_required": not early_exit and markers_out > 0,
         }
         receipt_path = stab / "planning" / "prepass_receipt.json"

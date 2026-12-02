@@ -194,11 +194,9 @@ step is **four steps**:
    each of them.
 3. **Then remaining LLM Tasks** (conversion-issues when in scope).
 4. **Then business use cases**, the last part of the assessment. Once the CLI
-   fan-out and every LLM child has returned, dispatch the **context pass**
-   alone and wait for
-   it: it reads the code and writes `artifacts/assessment/assessment-context-ai.md`.
-   Then dispatch the **lineage search** and the **other-objects search**
-   together, both reading that file, and wait for both. Then merge their
+   fan-out and every LLM child has returned, run `scai assessment waves anchors`
+   yourself, then dispatch the **lineage search** and the **other-objects
+   search** together and wait for both. Then merge their
    drafts, build, rate and plan yourself, as subagent-dispatch.md § Business
    use cases says. They read the exclusion findings and Power BI dependencies
    the earlier steps wrote, and the plan writes the registry, so nothing else
@@ -302,8 +300,8 @@ registry to re-audit enrichment.
 
 The Business use cases row is the one you build after the merge
 (subagent-dispatch.md § Business use cases, step 5), with `wave_plan`,
-`top_use_cases`, `catalog`, `context` and `merge`. The context pass and the
-two searches are not rows of their own; a failed one is named in that row's
+`top_use_cases`, `catalog`, `context` and `merge`. The two
+searches are not rows of their own; a failed one is named in that row's
 summary. When `wave_plan` is not null, verify it exists; otherwise fail with
 `error: "wave plan missing"`. A `null` plan with an `ok` status means no use
 case was deployable, which its summary says. The row is complete only

@@ -88,3 +88,46 @@ def load_timing(unit_dir: Path, stage: str) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def collect_stage_timings(unit_dir: Path) -> list[dict[str, Any]]:
+    """Load every phases/*/timing.json under the unit, ordered by recorded_at then name."""
+    phases_root = unit_dir / "stabilization" / "phases"
+    if not phases_root.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for child in phases_root.iterdir():
+        if not child.is_dir():
+            continue
+        path = child / "timing.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        data.setdefault("stage", child.name)
+        rows.append(data)
+    rows.sort(key=lambda r: (str(r.get("recorded_at") or ""), str(r.get("stage") or "")))
+    return rows
+
+
+def burn_down_summary(unit_dir: Path) -> dict[str, Any]:
+    """Aggregate Stage-0 → residual → final marker burn-down for reports."""
+    stages = collect_stage_timings(unit_dir)
+    by_stage = {str(s.get("stage")): s for s in stages}
+    s0 = by_stage.get("S0-prepass") or {}
+    markers_in = int(s0.get("markers_in") or 0)
+    markers_out = int(s0.get("markers_out") or markers_in)
+    cleared = max(0, markers_in - markers_out)
+    # No S0-prepass timing.json → 0%, not 100% (empty report must not claim burn-down).
+    burn_pct = round(100.0 * cleared / markers_in, 1) if markers_in else 0.0
+    return {
+        "stages": stages,
+        "markers_in": markers_in,
+        "markers_out": markers_out,
+        "cleared": cleared,
+        "burn_down_pct": burn_pct,
+        "s0_wall_ms": float(s0.get("wall_ms") or 0.0),
+        "total_wall_ms": round(sum(float(s.get("wall_ms") or 0.0) for s in stages), 3),
+    }

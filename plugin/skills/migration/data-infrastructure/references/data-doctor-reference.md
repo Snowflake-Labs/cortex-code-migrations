@@ -56,7 +56,7 @@ The envelope is the standard CLI shape. On success it carries a `result` object;
 
 | Section | Common fixes |
 |---------|----------------|
-| Snowflake | Grants from [data-infrastructure/SKILL.md](../SKILL.md), through its [grant procedures](../SKILL.md#grant-procedures) when the metadata database has them; warehouse on connection; [troubleshooting-reference.md](../../migrate-objects/actions/data-migration/references/troubleshooting-reference.md#spcs-service-privilege-errors) |
+| Snowflake | Grants from [data-infrastructure/SKILL.md](../SKILL.md), through its [grant procedures](../SKILL.md#grant-procedures) when the metadata database has them; warehouse on connection (a Medium or larger warehouse with no resource monitor is a Warning: the orchestrator queries on it while it runs, so suggest X-Small or a resource monitor); [troubleshooting-reference.md](../../migrate-objects/actions/data-migration/references/troubleshooting-reference.md#spcs-service-privilege-errors) |
 | DEW | Worker TOML placeholders, ODBC driver, [worker-config-reference.md](./worker-config-reference.md) |
 | Orchestrator | Service suspended → `ALTER SERVICE … RESUME`; affinity mismatch → migration troubleshooting |
 | Partition key | Set or change `columnNamesToPartitionBy`; use `--analyze-partition-keys` for suggestions |

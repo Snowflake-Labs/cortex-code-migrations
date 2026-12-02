@@ -240,7 +240,7 @@ Otherwise proceed — the machine routes to the fix loop.
 ## After tests complete
 
 - **All pass:** stamp so `TASK_EVENTS` get an `advanced` row — do not leave
-  completion to `next_task` alone:
+  completion to `next_task` alone. In a run over several objects, stamp each object whose own cases all passed:
   `transition_status(status="advance", task="runTests", outcome="completed", where="id = '<object_id>'")`.
   The server checks it against the `testValidationResults` status source
   (`VALIDATION.RESULTS`) and refuses it when they disagree. Do not write

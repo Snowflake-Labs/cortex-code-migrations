@@ -94,7 +94,7 @@ says before you go on.
 
 Any ETL imported by `scai code add` lands in `source/_etl/`. That is where `convert` reads it from.
 
-Check whether `source/_etl/` exists and contains ETL files — `.dtsx` for SSIS, `.xml` for Informatica PowerCenter (use whichever portable form fits the host).
+Check whether `source/_etl/` exists and contains ETL files — `.dtsx` for SSIS, `.xml` for Informatica PowerCenter, `.dsx` for IBM DataStage (use whichever portable form fits the host).
 
 - If it is **missing or empty**, there is no ETL to convert; proceed to Step 4.
 - If it contains **SSIS** (`.dtsx`), follow [../convert/references/ssis-target.md](../convert/references/ssis-target.md) before any dbt question. It asks dbt or Snowflake Scripting, sets `SSIS_SCRIPTING_MODE` for Step 5 when Snowflake Scripting is chosen, and for dbt loads `../dbt-consolidation/SKILL.md` and then [../convert/references/ssis-dynamic-tables.md](../convert/references/ssis-dynamic-tables.md); then proceed to Step 4.
@@ -104,10 +104,11 @@ Check whether `source/_etl/` exists and contains ETL files — `.dtsx` for SSIS,
        > 1. **dbt**: each mapping becomes a dbt model orchestrated by Snowflake Tasks.
        > 2. **Snowflake Scripting** (Preview): each mapping becomes a standalone Snowflake stored procedure the Task graph calls."
        Do not label either option recommended.
-    2. If the answer is **dbt** and SSIS is absent or chose Snowflake Scripting, load `../dbt-consolidation/SKILL.md`. For Informatica with no dbt SSIS it asks one question: consolidate dbt projects and models by folder, generate 1 project per mapping, or consolidate into a single dbt project. Return here when complete. When SSIS also chose dbt, the SSIS bullet above loads `dbt-consolidation` once after both answers.
+    2. If the answer is **dbt** and SSIS is absent or chose Snowflake Scripting, load `../dbt-consolidation/SKILL.md`. For Informatica with no other platform on dbt it asks one question: consolidate dbt projects and models by folder, generate 1 project per mapping, or consolidate into a single dbt project. Return here when complete. When SSIS also chose dbt, the SSIS bullet above loads `dbt-consolidation` once after both answers.
     3. If the answer is **Snowflake Scripting**, set `SCRIPTING_MODE = true` for Step 5. Do **not** load `dbt-consolidation`.
 
     Persist the choice with the MCP `configure` tool: `etl_informatica_target = "dbt"` or `"scripting"`.
+- If it contains **IBM DataStage** (`.dsx`), it is native and in Preview, and its only target is dbt: ask no conversion-target question and set no scripting flag. It still gets the consolidation question: if `dbt-consolidation` already ran for SSIS or Informatica above, that one shared question covered DataStage too, so do not load it again; otherwise load `../dbt-consolidation/SKILL.md` now and return here when complete.
 
 These questions are still required for both SSIS and Informatica: the conversion target is not something `scai code add` can infer from the imported files. Ask them on every conversion, re-runs included — `scai code convert` defaults to dbt for SSIS, so a missing flag in Step 5 silently changes the output.
 
@@ -135,7 +136,7 @@ scai code convert --json
 |--------|------|
 | `--informatica-to-snowflake-scripting` | `SCRIPTING_MODE` was set in Step 3 (Informatica target is Snowflake Scripting) |
 | `--ssis-to-snowflake-scripting` | `SSIS_SCRIPTING_MODE` was set in Step 3 (SSIS target is Snowflake Scripting) |
-| `--consolidate-dbt-projects` | `CONSOLIDATE_DBT_PROJECTS` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt, or Informatica dbt) |
+| `--consolidate-dbt-projects` | `CONSOLIDATE_DBT_PROJECTS` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt, Informatica dbt, or DataStage) |
 | `--consolidate-as-single-dbt-project` | `CONSOLIDATE_AS_SINGLE_DBT_PROJECT` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt only or Informatica dbt only, single-project choice) |
 | `--materialize-as-dynamic-table` | `MATERIALIZE_AS_DYNAMIC_TABLE` was set by `../convert/references/ssis-dynamic-tables.md` (SSIS dbt only) |
 | `--powerbi-repointing <PBIT_PATH>` | `PBIT_PATH` was set in Step 4 |

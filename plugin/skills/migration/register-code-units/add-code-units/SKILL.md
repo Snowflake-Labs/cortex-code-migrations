@@ -25,9 +25,11 @@ Tell the user:
 
 If the session's `workload` is `dbt`, load `dbt.md` instead of Steps 1–4, then rejoin at Step 5.
 
+If the user is adding an SSAS Multidimensional cube (`.dwproj`, `.cube`/`.dim`/`.dsv`, `.xmla` or `.asdatabase`), load `ssas.md` instead of Steps 1–4. It registers the cube through `register_units`, not `scai code add`.
+
 Otherwise, `<INPUT_PATH>` is the import root the user named. One
 `scai code add -i <INPUT_PATH>` classifies SQL, SSIS `.dtsx`, Informatica
-PowerCenter XML, and `.pbit` **anywhere under that folder**, including in
+PowerCenter XML, DataStage `.dsx`, and `.pbit` **anywhere under that folder**, including in
 `sql/` and `etl/` children. If they already named that folder, do not ask
 again and do not `code add` each child.
 
@@ -170,6 +172,14 @@ envelope yet. A timeout is neither a failure nor a success.
   the user would be left with an idle screen. A short line before each wait is fine. Until
   you have the result, say only that it is still running,
   never that it finished or that nothing is wrong.
+- **However long it runs, keep waiting and report progress; never ask about it.** Elapsed
+  time, a slow stretch or a large workload is not a reason to ask whether to keep waiting,
+  and never a reason to offer to cancel, kill or stop the job. A question stops your polling
+  until someone answers, and a user who left the run unattended may not answer for hours,
+  while the engine keeps going either way. Instead, about every 15 minutes, say in one line
+  how long it has run and what has moved (for `scai code convert`, the count of
+  `Transformed file` lines in the newest `logs/SnowConvert/ConversionLog.*.log`), then wait
+  again. Stop the job only when the user asks you to.
 - **With no id, the run you started has ended or is ending; do not start another.** First
   check whether scai is still running with `pgrep -fl '[s]cai code add'` on macOS/Linux, or
   `Get-CimInstance Win32_Process -Filter "Name LIKE 'scai%' AND CommandLine LIKE '%code add%'"`

@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from path_resolver import iter_unit_files
+
 CODE_RE = re.compile(r"SSC-(?:EWI|FDM|PRF)-[A-Z0-9]+")
 
 # Kept as reference only. Do not add these to ENABLED_REWRITERS until a golden
@@ -29,7 +31,61 @@ SSIS0002_PATH_CONCAT = re.compile(
     re.M,
 )
 
+# Top R1 residual (Wave-2): documented System:: variable mappings only.
+# Version*/Creator*/CreationDate need package literals — leave residual (fail-closed).
+_SSIS0046_VAR = {
+    "StartTime": (
+        "start_time",
+        "TO_TIMESTAMP_LTZ(SYSTEM$TASK_RUNTIME_INFO("
+        "'CURRENT_TASK_GRAPH_ORIGINAL_SCHEDULED_TIMESTAMP'))",
+    ),
+    "ContainerStartTime": (
+        "container_start_time",
+        "CURRENT_TIMESTAMP()",
+    ),
+    "TaskName": (
+        "task_name",
+        "SYSTEM$TASK_RUNTIME_INFO('CURRENT_TASK_NAME')",
+    ),
+    "SourceName": (
+        "source_name",
+        "SYSTEM$TASK_RUNTIME_INFO('CURRENT_TASK_NAME')",
+    ),
+    "MachineName": (
+        "machine_name",
+        "NULL",
+    ),
+}
+
+
+def _ssis0046_var_pattern(var_name: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"!!!RESOLVE EWI!!!\s*/\*\*\*\s*SSC-EWI-SSIS0046[^*]*"
+        rf"SYSTEM VARIABLE '{var_name}'[^*]*\*\*\*/!!!\s*"
+        rf":System_{var_name}\b",
+        re.M | re.I,
+    )
+
+
+def rewrite_ssis0046_system_vars(text: str) -> tuple[str, list[dict]]:
+    applied: list[dict] = []
+    out = text
+    for var_name, (rule, expr) in _SSIS0046_VAR.items():
+        pattern = _ssis0046_var_pattern(var_name)
+        replacement = f"-- [stabilize-rewriter] SSC-EWI-SSIS0046 System::{var_name}\n  {expr}"
+
+        def _sub(match: re.Match[str], *, _rule: str = rule, _repl: str = replacement) -> str:
+            applied.append({"code": "SSC-EWI-SSIS0046", "rule": _rule})
+            return _repl
+
+        out, _n = pattern.subn(_sub, out)
+    return out, applied
+
+
 Rewriter = Callable[[str], tuple[str, list[dict]]]
+# SSIS0046 goldens remain under goldens/ for library reference, but Stage-0 must
+# leave engine !!!RESOLVE EWI!!! markers in place until the converter mapper
+# owns the rewrite (review: do not delete SSC-EWI-SSIS0046 in prepass).
 ENABLED_REWRITERS: tuple[Rewriter, ...] = ()
 
 
@@ -47,7 +103,7 @@ def apply_rewriters(unit_dir: Path) -> dict:
     applied_all: list[dict] = []
     residual: list[dict] = []
 
-    for f in unit_dir.rglob("*.sql"):
+    for f in iter_unit_files(unit_dir, (".sql",)):
         rel = str(f.relative_to(unit_dir)).replace("\\", "/")
         if rel.startswith("stabilization/original/"):
             continue

@@ -18,8 +18,9 @@ replaces production *data*, not source *access* — a source connection is still
 required downstream to capture the baseline.
 
 On SQL Server, `configure` creates an empty `AIMSBX_TB_*` source catalog and
-binds it in `.scai/bindings/database-bindings.yaml` in place of each self-mapped
-`source:` entry, and the generated rows load there. Other dialects, and a catalog
+binds it in `.scai/bindings/database-bindings.yaml` in place of each `source:`
+entry not already bound to an `AIMSBX_*` catalog (self-mapped or naming another
+database), and the generated rows load there. Other dialects, and a catalog
 `configure` could not create, keep the self-mapped entry: an extracted project
 then preserves its live source and loads nothing. `scai testbed load` itself refuses,
 before any delete, a source table holding rows testbed did not write (it records

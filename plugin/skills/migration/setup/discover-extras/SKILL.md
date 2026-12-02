@@ -1,6 +1,6 @@
 ---
 name: discover-extras
-description: Surface assets the conversion engine doesn't generate (FiveTran, dbt, Airflow, SSAS cubes, Oracle PL/SQL packages, custom shell scripts, etc.) and register them as code units with `kind=custom` and a free-form `customKind` discriminator (any string outside the reserved Kind enum) so the orchestration layer (next_object + state machine) tracks them alongside built-in units. Triggers from the setup state machine as its last step; can also be re-entered any time the user identifies more custom assets. ETL platforms found here (SSIS, Informatica PowerCenter, Apache Hop, Pentaho, or any other ETL platform) are handed to the ETL register path as kind=etl, not registered as customKind.
+description: Surface assets the conversion engine doesn't generate (FiveTran, dbt, Airflow, SSAS Tabular models, Oracle PL/SQL packages, custom shell scripts, etc.) and register them as code units with `kind=custom` and a free-form `customKind` discriminator (any string outside the reserved Kind enum) so the orchestration layer (next_object + state machine) tracks them alongside built-in units. Triggers from the setup state machine as its last step; can also be re-entered any time the user identifies more custom assets. ETL platforms found here (SSIS, Informatica PowerCenter, IBM DataStage, Apache Hop, Pentaho, or any other ETL platform) are handed to the ETL register path as kind=etl, not registered as customKind.
 parent_skill: setup
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -14,12 +14,12 @@ This step catches those and registers them in the registry as code units with `k
 ## ETL platforms found here
 
 If the files are an ETL platform the migration is going to convert — SSIS, Informatica
-PowerCenter, Apache Hop, Pentaho, or any other ETL platform — this skill can be where
+PowerCenter, IBM DataStage, Apache Hop, Pentaho, or any other ETL platform — this skill can be where
 they are found. Do not register them here.
 
 Hand them to **setup → register local ETL → convert**, registered as `kind: etl`:
 
-- SSIS and Informatica PowerCenter go through register-code-units into `source/_etl/`.
+- SSIS, Informatica PowerCenter and IBM DataStage (Preview) go through register-code-units into `source/_etl/`.
 - Apache Hop, Pentaho, and every other ETL platform go through the same register path into `source/_etl_aifirst/<platform>/`, via
   `create_registry_unit`.
 
@@ -32,7 +32,7 @@ Say something like (name the platform the user named; never offer other platform
 
 > "Those ETL jobs (Hop `.hpl` / Pentaho `.ktr` / etc.) stay in this discovery step only long enough to hand
 > them to register. They are registered as `kind: etl`, not as a `customKind` cookbook.
-> Airflow, FiveTran, SSAS, and hand-maintained scripts stay here."
+> Airflow, FiveTran, SSAS Tabular models, and hand-maintained scripts stay here."
 
 Then open the register-code-units ETL steps for those files. Keep going in this skill
 for orchestration, ingest, cubes, and scripts.
@@ -55,15 +55,15 @@ Use `ask_user_question` (multi-select) with these top categories. Keep the list 
 
 > "Which of these apply to your project? (multi-select)"
 > 1. **Orchestration / data movement** — FiveTran, Airflow, Glue
-> 2. **BI / analytics layer** — SSAS cubes, Tableau extracts, Looker views, dbt models
+> 2. **BI / analytics layer** — SSAS Tabular models, Tableau extracts, Looker views, dbt models
 > 3. **Engine doesn't generate yet** — Oracle PACKAGE/PACKAGE BODY, SQL Server triggers, sequences, edge cases
 > 4. **Hand-maintained scripts** — bash/PowerShell jobs, cron tasks, manual deployment scripts
 > 5. **Nothing after all** — I was wrong upstream, move on
 
 The Orchestration category is for ingest and orchestration that will keep running
 against Snowflake, not for ETL you want to convert. Do not list an ETL platform the
-migration is going to convert as an orchestration extra — SSIS, Informatica PowerCenter
-(both converted natively) and Apache Hop, Pentaho and any other ETL platform (AI-First
+migration is going to convert as an orchestration extra — SSIS, Informatica PowerCenter,
+IBM DataStage (all converted natively) and Apache Hop, Pentaho and any other ETL platform (AI-First
 approach, not native support) all belong in register-and-convert. If the user
 picks orchestration and then names one of those, refuse the cookbook path in one
 sentence and hand those files to the ETL register path as `kind: etl` (setup → register local ETL → convert). Do not draft a cookbook,
@@ -78,7 +78,11 @@ For every selected category, work through it in turn. The pattern is the same:
 
 1. Tell the user the recommended `customKind` value for this category — this string is the discriminator that will land in the registry's `source.customKind` and `target.customKind` fields. The unit's top-level `kind` is always `custom`. Recommended values:
    - Orchestration: `fivetran`, `airflow`, `glueJob`
-   - BI: `ssasCube`, `tableauExtract`, `lookerView`, `dbtModel`
+   - BI: `ssasCube`, `tableauExtract`, `lookerView`, `dbtModel`. `ssasCube` is for SSAS
+     Tabular models, which are tracked, not converted. An SSAS **Multidimensional** project
+     (`.dwproj`, `.cube`/`.dim`/`.dsv`, `.xmla` or `.asdatabase`) is converted to semantic
+     views: hand it to `register-code-units/add-code-units/ssas.md`, which registers it as
+     `ssas_multidimensional_cube`. Do not write a cookbook for it.
    - Engine gap: `oraclePackage`, `oraclePackageBody`, `sqlServerTrigger`, `sequence`, `synonym`
    - Scripts: `shellScript`, `powerShellScript`, `cronJob`, `manualScript`
    - Anything else: free-form. Pick something descriptive and stable — the agent uses it to group, filter, and route. Cannot be one of the four reserved Kind values (`databaseObject`, `script`, `etl`, `custom`).

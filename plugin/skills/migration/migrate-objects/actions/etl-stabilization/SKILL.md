@@ -135,13 +135,34 @@ On every invocation:
 
 > **Telemetry:** every stabilize stage should write `phases/<stage>/timing.json` via `scripts/timing.py` (markers_in/out, wall_ms, agent_count, sql_calls).
 
+### Residual agent protocol (Wave 2)
+
+When Stage-0 leaves residual markers (`agent_required: true`), residual agents must:
+
+1. **Scope:** receive only the receipt `residual` list (file + codes) plus nearby library neighbors — not the full unit EWI dump.
+2. **Verify:** mandatory retest/smoke before marking any element `fixed` / `test-passed`.
+3. **Bound attempts:** after a small fixed attempt budget (default 2 fixer cycles per residual cluster), fail-closed to `needs-user` — never silent `NULL` stubs.
+4. **Parallelize** independent residual clusters; do **not** switch to a cheaper/weaker model as the primary performance lever.
+5. **Record** disposition in `session_status` (`prepass_disposition` / `residual_codes`) and append fix-log entries for every successful rewrite.
+
 ---
 
 ## Queue / Continue Mode
 
 When the user names a queue of units, or says "continue" / "next unit" / "run next phase", record the known answers the first time — unit folder, source path, platform, test database — and reuse them. Skip the Step 1, Step 4, and Step 9 stopping points when those answers are already known. Still derive a fresh per-unit schema (`ETL_FIX_{UNIT}`). Still show the ROADMAP, but do not block on approval unless the user asked to review each unit or this unit's plan deviates from the queue. A single named unit, on its first invocation, still stops at all three. Resumption of an in-progress unit is still governed by STATE.md.
 
-When a unit finishes — final validation passes, or close-unit succeeds — update the queue in the same turn, before starting the next unit. If the user did not name a queue file, use `stabilization-queue.md` in the directory that holds the unit folders. Move that unit from remaining to done. A finished unit must not still be listed as remaining.
+**Multi-unit claim walker:** when several units share an `_etl` root (or workers run in parallel), claim the next package with `scripts/unit_walker.py` instead of picking from the markdown queue by hand. Pass a **unique `--worker` per agent** (do not rely on `$USER`) and reuse that same id on release:
+
+```bash
+WORKER="agent-$(uuidgen)"   # or this Task/agent id
+uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/unit_walker.py {ETL_ROOT} --max-units 1 --worker "$WORKER"
+# when the unit closes:
+uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/unit_walker.py {ETL_ROOT} --worker "$WORKER" --release {UNIT_NAME}
+```
+
+`ETL_ROOT` is typically `{PROJECT}/snowflake/_etl`. Claims are exclusive (skip `done`; lease expires). Prefer warm-starting the Stage-0 library from earlier units (`stabilization-library/`) before the next claim.
+
+When a unit finishes — final validation passes, or close-unit succeeds — update the queue **and** release the walker claim in the same turn, before starting the next unit. If the user did not name a queue file, use `stabilization-queue.md` in the directory that holds the unit folders. Move that unit from remaining to done. A finished unit must not still be listed as remaining.
 
 ## Scripting Flavor Routing
 
@@ -247,11 +268,18 @@ If scan_unit.py fails, check: (1) unit folder contains a `.sql` orchestration fi
 
 ### Step 3: Initialize Tracking
 
+Requires `{UNIT}/stabilization/planning/prepass_receipt.json` (Stage-0). Use `--allow-no-prepass` only when resuming a pre-Wave-2 unit.
+
 ```bash
 uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/track_status.py init {SCAN_JSON}
 ```
 
-Output: `{UNIT}/stabilization/tracking/session_status.json` — all elements start `pending`.
+Output: `{UNIT}/stabilization/tracking/session_status.json`. Elements are seeded from the receipt:
+- `early_exit: true` → all elements (and dbt projects) `no-fix-needed`
+- otherwise → residual markers stay `pending`; Stage-0-cleared work is `no-fix-needed`
+- never overwrites non-`pending` terminal statuses
+
+Build the ROADMAP only for remaining `pending` elements (residual-only).
 
 
 ### Step 3b: Apply Remediation Brief

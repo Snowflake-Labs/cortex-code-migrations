@@ -39,6 +39,7 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -75,7 +76,12 @@ try:
     )
     from generate_html_report import generate_html_report as generate_full_waves_report
     from snowconvert_reports import load_registry_entries, load_exclusion_findings_from_registry
-    from snowconvert_reports.loaders.waves_json import WavesJsonAdapter
+    from snowconvert_reports.loaders.waves_json import PARAMETER_REF_CATEGORY, WavesJsonAdapter
+    from snowconvert_reports.loaders.waves_from_registry import (
+        is_udf_helper,
+        is_wave_plan_entry,
+        wave_plan_object_type,
+    )
     WAVES_SUPPORT = True
 except ImportError as e:
     print(f"Warning: Waves generator modules not available: {e}", file=sys.stderr)
@@ -1089,90 +1095,270 @@ def load_missing_objects_for_overview(
     return overview
 
 
-def _temporal_table_key(name: str) -> str:
-    """Bracket- and case-insensitive key, so ``[dbo].[#t]`` and ``dbo.#t`` match."""
-    return name.replace('[', '').replace(']', '').lower()
-
-
-def _count_temporal_tables(overview_stats: Dict) -> int:
-    """SQL Server #/## temp tables among the workload's objects.
-
-    The Overview shows them as a subset of TABLEs, so a temp table known only
-    as a missing reference is left out: it is not in Total Objects either.
-    A missing temp table the waves JSON lists in ``objects[]`` (the
-    registry-synthesized ``isMissing`` entries) is an object, so it counts.
-    """
-    overview_stats = overview_stats or {}
-    names = overview_stats.get('temporal_table_names')
-    if names is None:
-        return overview_stats.get('temporal_tables_count', 0)
-    return len({_temporal_table_key(n) for n in names})
-
-
-_WORKLOAD_INVENTORY_LABELS = {
-    "PARAMETER_REF": "PARAMETER REFERENCES",
-}
 # What each object total counts. The steps read the registry with different
 # rules, so every total names its own rule instead of a bare "objects".
 WAVE_PLAN_TOTAL_SCOPE = "Every object in the wave plan, missing references included"
 EXCLUSION_TOTAL_SCOPE = "Every registered object of a known type, in scope or not"
-_PARAMETER_REFERENCES_TOOLTIP = (
-    "Object names in scripts and mappings that still contain a parameter, "
-    "so the referenced object could not be identified."
+
+# The Workload Inventory table's rows, in display order: (key, label). The
+# dashboard renders the same rows (``INVENTORY_ROWS`` in overview.rs).
+WORKLOAD_INVENTORY_ROWS = (
+    ("database", "Database"),
+    ("schema", "Schema"),
+    ("table", "Table"),
+    ("view", "View"),
+    ("function", "Function"),
+    ("procedure", "Stored Procedure"),
+    ("etl", "ETL"),
+    ("other", "Other"),
 )
+OTHER_ROW_TOOLTIP = (
+    "Objects that don't fall into the other types. This includes objects your code "
+    "references that were not in the files provided (missing references), and "
+    "objects of an unrecognised type."
+)
+FULLY_CONVERTED_TOOLTIP = "The conversion was done using AIM deterministic engine."
+
+# Keyed by the name without case, spaces or underscores, so a registry
+# ``externalTable``, a waves ``EXTERNALTABLE`` and an effort ``External Table``
+# land in the same row.
+_INVENTORY_ROW_OF_TYPE = {
+    "database": "database",
+    "schema": "schema",
+    "table": "table",
+    "externaltable": "table",
+    "temporaltable": "table",
+    "view": "view",
+    "materializedview": "view",
+    "dynamicview": "view",
+    "function": "function",
+    "procedure": "procedure",
+    "etl": "etl",
+    # The effort artifact's ETL types.
+    "ssispackage": "etl",
+    "informaticapowercentermapping": "etl",
+}
 
 
-def _render_workload_inventory_cards(
-    overview_stats: Dict, total_objects: int, temporal_tables_count: int
-) -> str:
-    """The Workload Inventory cards: Total Objects, then one card per type.
+def _inventory_row_of_type(object_type: str) -> str:
+    """The inventory row a waves ``category`` or an effort ``ddl_summary`` type
+    counts under. Missing references, parameter references, scripts and any
+    type without a row of its own are ``other``."""
+    key = (object_type or "").lower().replace(" ", "").replace("_", "")
+    return _INVENTORY_ROW_OF_TYPE.get(key, "other")
 
-    Temporal and external tables are subsets of TABLEs, already in Total
-    Objects, so they are lines inside the TABLEs card rather than cards of
-    their own; the per-type cards then add up to Total Objects. Most labels
-    are the category plus a trailing "s"; PARAMETER_REF uses a display name
-    and a tooltip, and its category key is unchanged.
+
+# Effort categories the C# calculator drops (EffortEstimateCalculator.SkipCategories
+# and the Informatica workflows RegistryEffortInventory.CategoryFor leaves out).
+_EFFORT_SKIPPED_TYPES = frozenset({"index", "joinindex", "flowcontrol", "outofscope", "sessionbatchcontrol"})
+
+
+def _inventory_row_of_entry(entry: dict) -> Optional[str]:
+    """The inventory row a wave-plan registry entry counts under, as its waves
+    category does (missing references and scripts are Other), or ``None`` for a
+    parameter reference: the inventory has no such row and leaves them out."""
+    kind = entry.get("kind")
+    if kind == "parameterizedReference":
+        return None
+    if entry.get("isMissing"):
+        return "other"
+    if kind == "etl":
+        return "etl"
+    if kind == "script":
+        return "other"
+    return _inventory_row_of_type(wave_plan_object_type(entry))
+
+
+def _effort_row_of_entry(entry: dict) -> Optional[str]:
+    """The inventory row the effort artifact counts *entry* under, or ``None``
+    when it prices no such object: RegistryEffortInventory.Project (in scope, not
+    missing) and CategoryFor (SSIS packages and Informatica mappings are ETL,
+    BTEQ scripts Other, else the target's object type before the source's)."""
+    if not entry.get("inScope") or entry.get("isMissing"):
+        return None
+    source = entry.get("source") or {}
+    target = entry.get("target") or {}
+    platform = (source.get("platform") or "").lower()
+    source_type = (source.get("objectType") or "").lower()
+    if entry.get("kind") == "etl":
+        if platform == "ssis" or (platform == "informatica" and source_type == "mapping"):
+            return "etl"
+        if platform == "informatica" and source_type == "workflow":
+            return None
+    if entry.get("kind") == "script" and (source.get("format") or "").lower() == "bteq":
+        return "other"
+    object_type = target.get("objectType") or source.get("objectType")
+    if not object_type:
+        return None
+    key = object_type.lower().replace(" ", "").replace("_", "")
+    if key in _EFFORT_SKIPPED_TYPES:
+        return None
+    return _inventory_row_of_type(object_type)
+
+
+def inventory_membership(entries: list[dict]) -> dict[str, tuple[frozenset, frozenset, int]]:
+    """Per inventory row, the registry ids the row counts, the other ids the
+    effort artifact counts under it, and how many generated helper functions it
+    prices there. A row's Fully Converted is the artifact's only when the first
+    two are the same objects (equal sizes alone can pair different members);
+    helpers are the one difference allowed, as the wave plan leaves them out."""
+    counted: dict[str, set] = {key: set() for key, _ in WORKLOAD_INVENTORY_ROWS}
+    priced: dict[str, set] = {key: set() for key, _ in WORKLOAD_INVENTORY_ROWS}
+    helpers: dict[str, int] = {key: 0 for key, _ in WORKLOAD_INVENTORY_ROWS}
+    for entry in entries:
+        unit_id = entry.get("id")
+        if not unit_id:
+            continue
+        row = _inventory_row_of_entry(entry) if is_wave_plan_entry(entry) else None
+        if row is not None:
+            counted[row].add(unit_id)
+        effort_row = _effort_row_of_entry(entry)
+        if effort_row is None:
+            continue
+        if is_udf_helper(entry):
+            helpers[effort_row] += 1
+        else:
+            priced[effort_row].add(unit_id)
+    return {
+        key: (frozenset(counted[key]), frozenset(priced[key]), helpers[key]) for key, _ in WORKLOAD_INVENTORY_ROWS
+    }
+
+
+def _effort_by_row(effort_summary: dict | None) -> dict[str, tuple[int, int, int]] | None:
+    """``(objects, priced, fully_converted)`` per inventory row, summed from the
+    effort artifact's ``ddl_summary``: objects counts the pending ones too,
+    priced is its ``total``. ``None`` without an artifact, or for one written
+    before ``fully_converted`` (its shares counted converted objects)."""
+    ddl = (effort_summary or {}).get("ddl_summary")
+    if not isinstance(ddl, dict) or not all("fully_converted" in st for st in ddl.values()):
+        return None
+    rows: dict[str, tuple[int, int, int]] = {}
+    for object_type, stats in ddl.items():
+        key = _inventory_row_of_type(object_type)
+        objects, priced, converted = rows.get(key, (0, 0, 0))
+        total = int(stats.get("total") or 0)
+        rows[key] = (
+            objects + total + int(stats.get("pending_count") or 0),
+            priced + total,
+            converted + int(stats.get("fully_converted") or 0),
+        )
+    return rows
+
+
+def workload_inventory_rows(
+    inventory_categories: dict[str, int],
+    effort_summary: dict | None,
+    membership: dict[str, tuple[frozenset, frozenset, int]] | None = None,
+) -> list[dict]:
+    """The Workload Inventory rows: the wave plan's objects per row (missing
+    references under Other, from ``WavesJsonAdapter.inventory_categories``), and
+    the effort artifact's fully converted share of that row's priced objects
+    (C#'s ``pct_auto``, ``fully_converted / total``, over the row's types),
+    as a fraction of one. Parameter references have no row.
+
+    Fully Converted is ``None`` when nothing in the row is priced yet, or
+    unless the registry shows the artifact counted exactly the row's objects
+    (``membership``, from :func:`inventory_membership`) and the artifact's own
+    count of them agrees: a share of other objects would not belong to the row.
+    Generated helper functions are the one difference allowed.
     """
-    overview_stats = overview_stats or {}
-    objects_by_type = overview_stats.get('objects_by_type', {}) or {}
-    external_tables_count = overview_stats.get('external_tables_count', 0) or 0
-    table_subsets = []
-    if external_tables_count > 0 and 'EXTERNAL TABLE' not in objects_by_type:
-        table_subsets.append((external_tables_count, 'external'))
-    if temporal_tables_count > 0:
-        table_subsets.append((temporal_tables_count, 'temporal'))
+    counts: dict[str, int] = {}
+    for category, count in (inventory_categories or {}).items():
+        if category == PARAMETER_REF_CATEGORY:
+            continue
+        key = _inventory_row_of_type(category)
+        counts[key] = counts.get(key, 0) + count
+    effort = _effort_by_row(effort_summary)
+    rows = []
+    for key, label in WORKLOAD_INVENTORY_ROWS:
+        count = counts.get(key, 0)
+        fully_converted_pct = None
+        helpers = 0
+        if effort is not None and membership is not None:
+            counted, priced_ids, helpers = membership.get(key, (frozenset(), frozenset(), 0))
+            objects, priced, converted = effort.get(key, (0, 0, 0))
+            if counted == priced_ids and len(counted) == count and objects == count + helpers and priced > 0:
+                fully_converted_pct = converted / priced
+        rows.append({"type": key, "label": label, "count": count, "fully_converted_pct": fully_converted_pct})
+    return rows
 
-    # Without a waves JSON the card shows the exclusion total, which sets its
-    # own rule in ``total_scope``.
-    total_scope = overview_stats.get('total_scope', WAVE_PLAN_TOTAL_SCOPE)
-    cards = [f'''
-                <div class="effort-card">
-                    <div class="effort-card-num">{overview_stats.get('total_objects', total_objects)}</div>
-                    <div class="effort-card-lbl">Total Objects</div>
-                    <div class="effort-card-lbl">In {overview_stats.get('total_waves', 'N/A')} Waves</div>
-                    <div class="effort-card-scope">{total_scope}</div>
+
+def _format_share(fraction: float) -> str:
+    """A fraction of one as "83.8%": half up on the exact binary value, as the
+    page's JavaScript toFixed(1) rounds the same share on the dashboard."""
+    return f"{Decimal(fraction * 100).quantize(Decimal('0.1'), ROUND_HALF_UP)}%"
+
+
+def _inventory_chip_parts(total_objects: int, effort_summary: dict | None) -> tuple[str, str]:
+    """The banner's two values: Total Objects ("1,260") and the fully converted
+    share ("83.8%"), the artifact's ``ddl_auto_pct``, or an em dash without one."""
+    share = "\u2014"
+    if _effort_by_row(effort_summary) is not None and effort_summary.get("ddl_auto_pct") is not None:
+        share = _format_share(effort_summary["ddl_auto_pct"])
+    return f"{total_objects:,}", share
+
+
+def _render_inventory_table(rows: list[dict]) -> str:
+    esc = html_escape_module.escape
+    body = ""
+    for row in rows:
+        label = esc(row["label"])
+        if row["type"] == "other":
+            label = f'<span class="inventory-tip" data-tooltip="{esc(OTHER_ROW_TOOLTIP, quote=True)}">{label}</span>'
+        pct = row["fully_converted_pct"]
+        converted = "\u2014" if pct is None else _format_share(pct)
+        body += f"""
+                        <tr data-inventory-row="{row['type']}">
+                            <td>{label}</td>
+                            <td class="ctr">{row['count']:,}</td>
+                            <td class="ctr">{converted}</td>
+                        </tr>"""
+    return f"""
+                <div class="effort-table-wrap">
+                    <table class="effort-table">
+                        <thead>
+                            <tr>
+                                <th>Object Type</th>
+                                <th class="ctr">Count</th>
+                                <th class="ctr">Fully Converted</th>
+                            </tr>
+                        </thead>
+                        <tbody>{body}
+                        </tbody>
+                    </table>
+                </div>"""
+
+
+def _render_workload_inventory(
+    overview_stats: dict, total_objects: int, effort_summary: dict | None = None
+) -> str:
+    """The Workload Inventory: an info banner with Total Objects and the fully
+    converted share, then the fixed rows as two side-by-side tables. Without a waves JSON
+    the total is the exclusion count; with one, the rows' sum, so parameter
+    references are out of it as they are out of the rows."""
+    overview_stats = overview_stats or {}
+    rows = workload_inventory_rows(
+        overview_stats.get('inventory_categories', {}),
+        effort_summary,
+        overview_stats.get('inventory_membership'),
+    )
+    if overview_stats.get('inventory_categories'):
+        total = sum(row["count"] for row in rows)
+    else:
+        total = overview_stats.get('total_objects', total_objects)
+    half = (len(rows) + 1) // 2
+    total_value, share_value = _inventory_chip_parts(total, effort_summary)
+    esc = html_escape_module.escape
+    return f"""
+            <div class="workload-inventory">
+                <div class="inventory-chip">
+                    <span><strong>Total Objects:</strong> {esc(total_value)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span><strong>Fully converted</strong><span class="info-icon" tabindex="0" role="img" aria-label="{esc(FULLY_CONVERTED_TOOLTIP, quote=True)}">i<span class="tooltip">{esc(FULLY_CONVERTED_TOOLTIP)}</span></span>: {esc(share_value)}</span>
                 </div>
-                ''']
-    for obj_type, count in objects_by_type.items():
-        subset_html = ''
-        if obj_type.upper() == 'TABLE':
-            subset_html = ''.join(
-                f'''
-                    <div class="effort-card-sub">{n} of {count} are {kind} tables</div>'''
-                for n, kind in table_subsets
-            )
-        label = _WORKLOAD_INVENTORY_LABELS.get(obj_type, f"{obj_type}s")
-        tooltip = ''
-        if obj_type == "PARAMETER_REF":
-            escaped = html_escape_module.escape(_PARAMETER_REFERENCES_TOOLTIP, quote=True)
-            tooltip = f' data-tooltip="{escaped}"'
-        cards.append(f'''
-                <div class="effort-card"{tooltip}>
-                    <div class="effort-card-num">{count}</div>
-                    <div class="effort-card-lbl">{html_escape_module.escape(str(label))}</div>{subset_html}
+                <div class="inventory-tables">{_render_inventory_table(rows[:half])}{_render_inventory_table(rows[half:])}
                 </div>
-                ''')
-    return ''.join(cards)
+            </div>"""
 
 
 def load_overview_stats(
@@ -1188,6 +1374,7 @@ def load_overview_stats(
         'total_objects': 0,
         'total_waves': 0,
         'objects_by_type': {},
+        'inventory_categories': {},
         'conversion_stats': {'Success': 0, 'Partial': 0, 'NotSupported': 0},
         'external_tables_count': 0,
         'source_dialect': ''
@@ -1206,6 +1393,7 @@ def load_overview_stats(
     stats["total_objects"] = adapter.total_objects()
     stats["total_waves"] = adapter.total_waves()
     stats["objects_by_type"] = adapter.objects_by_type()
+    stats["inventory_categories"] = adapter.inventory_categories()
     stats["conversion_stats"] = {
         "Success":      counts.get("Success", 0),
         "Partial":      counts.get("Requires Attention", 0),
@@ -1214,10 +1402,11 @@ def load_overview_stats(
     stats["temporal_tables_count"] = adapter.temporal_tables_count()
     stats["temporal_table_names"] = adapter.temporal_table_names()
 
-    # Load external tables count from registry when available.
+    # The inventory's registry membership and the external tables count, when there is a registry.
     if registry_dir:
         try:
             _entries = load_registry_entries(Path(registry_dir))
+            stats['inventory_membership'] = inventory_membership(_entries)
             external_count = sum(
                 1 for e in _entries
                 if e.get("inScope", False)
@@ -1888,7 +2077,6 @@ def generate_html_template(
     if overview_stats is None:
         overview_stats = {
             'total_objects': total_objects_excl,
-            'total_scope': EXCLUSION_TOTAL_SCOPE,
             'total_waves': 0,
             'objects_by_type': {},
             'conversion_stats': {}
@@ -2020,8 +2208,6 @@ def generate_html_template(
                 </div>
             </div>
         '''
-
-    temporal_tables_count = _count_temporal_tables(overview_stats)
 
     source_dialect = (overview_stats.get('source_dialect', '') if overview_stats else '') or ''
     source_dialect_json = json.dumps(source_dialect)
@@ -2184,9 +2370,7 @@ def generate_html_template(
                 Workload Inventory
             </h2>
             
-            <div class="effort-cards" style="margin-bottom: 40px;">
-                {_render_workload_inventory_cards(overview_stats, total_objects_excl, temporal_tables_count)}
-            </div>
+            {_render_workload_inventory(overview_stats, total_objects_excl, (effort_assessment or {}).get('summary'))}
 
             {effort_section_b_html}
 
@@ -3692,11 +3876,20 @@ def generate_html_template(
         .effort-cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 1.5rem; }}
         .effort-card {{ background: white; border: 1px solid #E2E8F0; border-radius: 12px; padding: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); transition: all 0.2s; }}
         .effort-card:hover {{ transform: translateY(-2px); box-shadow: 0 4px 8px rgba(0,0,0,0.15); }}
-        #workload-inventory + .effort-cards .effort-card[data-tooltip] {{ cursor: help; }}
+        /* Workload Inventory: an info banner like the report's others (a left accent,
+           bold labels, plain values), then two side-by-side tables, stacked only on a phone's width. */
+        .workload-inventory {{ margin-bottom: 40px; }}
+        .inventory-chip {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #F0F9FF; border: 1px solid #B6D5F3; border-left: 4px solid #29B5E8; border-radius: 8px; padding: 10px 12px; color: #1E4E79; font-size: 0.9rem; font-weight: 400; margin-bottom: 16px; }}
+        .inventory-chip strong {{ font-weight: 700; color: #1E4E79; }}
+        .inventory-chip .info-icon {{ margin-left: 4px; width: 18px; height: 18px; font-size: 12px; background: #DBEAFE; color: #3B82F6; }}
+        .inventory-chip .info-icon:hover, .inventory-chip .info-icon:focus {{ background: #3B82F6; color: white; }}
+        .inventory-chip .info-icon:focus .tooltip {{ visibility: visible; opacity: 1; }}
+        .inventory-tables {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }}
+        .inventory-tables .effort-table-wrap {{ margin-bottom: 0; }}
+        @media (max-width: 640px) {{ .inventory-tables {{ grid-template-columns: minmax(0, 1fr); }} }}
+        .inventory-tip[data-tooltip] {{ cursor: help; border-bottom: 1px dotted currentColor; }}
         .effort-card-num {{ font-size: 28px; font-weight: 800; color: #1E252F; }}
         .effort-card-lbl {{ font-size: 14px; font-weight: 400; color: #5D6A85; line-height: 1.25rem; margin-top: 4px; }}
-        .effort-card-scope {{ font-size: 12px; font-weight: 400; color: #5D6A85; line-height: 1.1rem; margin-top: 4px; }}
-        .effort-card-sub {{ font-size: 12px; font-weight: 400; color: #5D6A85; line-height: 1.1rem; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #D5DAE4; }}
         .effort-table-wrap {{ overflow-x: auto; margin-bottom: 24px; }}
         .effort-table {{ width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; border: 1px solid #E2E8F0; }}
         .effort-table th, .effort-table td {{ padding: 0.75rem; text-align: left; border-bottom: 1px solid #E2E8F0; font-size: 0.85rem; color: #1E252F; }}
@@ -8210,7 +8403,7 @@ def generate_html_template(
                 tip.style.top = y + 'px';
             }}
 
-            const tooltipCard = '.tab-content.dependencies-tab .metric-card[data-tooltip], #workload-inventory + .effort-cards .effort-card[data-tooltip], #dynamic-sql-executive-summary .effort-card[data-tooltip]';
+            const tooltipCard = '.tab-content.dependencies-tab .metric-card[data-tooltip], .workload-inventory .inventory-tip[data-tooltip], #dynamic-sql-executive-summary .effort-card[data-tooltip]';
 
             document.addEventListener('mouseover', function(e) {{
                 const card = e.target.closest(tooltipCard);
