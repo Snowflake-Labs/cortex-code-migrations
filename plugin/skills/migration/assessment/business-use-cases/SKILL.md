@@ -44,7 +44,7 @@ objects' sources and comments, then group the landing objects that serve one
 outcome into a use case. A use case is the union of its landing objects' flows.
 
 ```
-context pass                       → anchors.json (scai assessment waves anchors), assessment-context-ai.md
+parent                             → anchors.json (scai assessment waves anchors)
 lineage search (this skill)        → catalog-draft.json (+ graph-enrichment.json), use-case-context.json
 other-objects search               → other-objects-draft.json (use cases from AI analysis)
 catalog_draft.py merge             → catalog-draft.json with both, nothing held twice
@@ -53,11 +53,9 @@ scai assessment waves use-cases    → use-cases.json        (validated, rated)
 scai assessment waves plan         → wave-plan.json (does not rewrite planning.wave)
 ```
 
-In assessment mode three agents do this, then the parent: the **context
-pass** ([references/context-pass.md](references/context-pass.md)) reads the
-code freely and writes `artifacts/assessment/assessment-context-ai.md`; then,
-side by side, the **lineage search** (this file) works from where data lands
-and the evidence of an outcome, and the **other-objects search**
+In assessment mode the parent runs `scai assessment waves anchors`, then two
+agents work side by side: the **lineage search** (this file) works from where
+data lands and the evidence of an outcome, and the **other-objects search**
 ([references/other-objects.md](references/other-objects.md)) reads the code
 of what no exit or report backs and proposes the outcomes it can deduce, each
 marked `aiAnalysis` with the evidence that would confirm it
@@ -111,7 +109,7 @@ the estate it did not place.
 
 | Mode | When | Ends with |
 |---|---|---|
-| **Assessment** | Dispatched by `../SKILL.md` after the analysis fan-out, as the lineage search beside the other-objects search, once the context pass has returned | Rated, checked catalog of the lineage draft; JSON return. The parent merges, rates and plans |
+| **Assessment** | Dispatched by `../SKILL.md` after the analysis fan-out, as the lineage search beside the other-objects search, once the parent has run `scai assessment waves anchors` | Rated, checked catalog of the lineage draft; JSON return. The parent merges, rates and plans |
 | **On-demand** | Someone asks for a wave or use case around an app, process, report or object | Plan with the new use case first; dashboard path |
 
 Sub-agent mode is non-interactive: do not ask questions, and return JSON only.
@@ -134,15 +132,10 @@ proposal into an evidenced use case; `waves catalog` decides the grade.
 
 Call `configure(project_dir=...)`. If the tool cannot be loaded or the call
 fails, stop and return `error` saying so: do not continue without it. The
-context pass already ran `scai assessment waves anchors`; read
+parent already ran `scai assessment waves anchors`; read
 `artifacts/assessment/waves/anchors.json` and do not run it again, because the
 other-objects search reads the same file while you work. Run it only when the
 file is missing (on-demand mode, or an older run).
-
-Then read `artifacts/assessment/assessment-context-ai.md` in full when it
-exists: the subject areas, pipelines, scratch areas and gaps the context pass
-found. Use it to know the estate before you name anything; it is a map, not
-evidence, and never changes a grade.
 
 The anchors are the **landing objects**: reports, jobs whose source exports,
 mails or writes a file or another database, tables written and never read
@@ -394,7 +387,6 @@ context review belongs to assessment mode: leave `use-case-context.json` as it i
 - [references/adjudication.md](references/adjudication.md) — confirm, merge, drop; naming; narrative; confidence
 - [references/contract.md](references/contract.md) — `anchors.json`, `catalog-draft.json`, `use-case-catalog.json`, `business-use-cases.json`, `graph-enrichment.json`, `coverage.json`, `clusters.json`; the closure rule and the ceiling
 - [references/large-workloads.md](references/large-workloads.md) — sizing, clustering, the dry run, fact sheets and narratives at scale
-- [references/context-pass.md](references/context-pass.md) — the first agent: reads the code and writes `assessment-context-ai.md`
 - [references/other-objects.md](references/other-objects.md) — the agent beside this one: use cases deduced by AI analysis from what no evidence backs, in `other-objects-draft.json`
 - [references/context-review.md](references/context-review.md) — reviewing a scheduler export, SQL Server Agent jobs and a usage summary, and writing `use-case-context.json`
 - `references/sql-agent-jobs.sql` — the read-only msdb query the parent hands out when SSIS users will provide their Agent jobs later

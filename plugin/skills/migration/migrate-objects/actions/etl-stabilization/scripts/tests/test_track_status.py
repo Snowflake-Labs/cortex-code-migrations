@@ -29,12 +29,189 @@ class TestPr1InitSourceFilePath(unittest.TestCase):
             unit = Path(tmp)
             scan_path = unit / "planning" / "scan.json"
             write_json(scan_path, minimal_scan(source_file_path="/sanitized/source.xml"))
+            write_json(
+                unit / "planning" / "prepass_receipt.json",
+                {"early_exit": False, "markers_in": 1, "markers_out": 1},
+            )
 
             result = run_track_status("init", str(scan_path))
             self.assertEqual(result.returncode, 0, result.stderr)
 
             session = load_json(unit / "tracking" / "session_status.json")
             self.assertEqual(session.get("source_file_path"), "/sanitized/source.xml")
+
+
+class TestResidualOnlyPlanning(unittest.TestCase):
+    """SNOW-4572885: seed session from prepass_receipt residual list."""
+
+    def test_init_early_exit_marks_all_no_fix_needed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            scan_path = unit / "planning" / "scan.json"
+            write_json(scan_path, minimal_scan())
+            write_json(
+                unit / "planning" / "prepass_receipt.json",
+                {"early_exit": True, "markers_in": 0, "markers_out": 0, "residual": []},
+            )
+            result = run_track_status("init", str(scan_path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            session = load_json(unit / "tracking" / "session_status.json")
+            self.assertTrue(session["elements"])
+            for el in session["elements"]:
+                self.assertEqual(el["status"], "no-fix-needed")
+                self.assertEqual(el.get("prepass_disposition"), "early_exit")
+            for proj in session["dbt_projects"]:
+                self.assertEqual(proj["status"], "no-fix-needed")
+            self.assertIn("early_exit=", result.stdout)
+
+    def test_init_residual_only_pending_cleared_no_fix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            scan = minimal_scan()
+            scan["statements"] = [
+                {
+                    "name": "public.wf_cleared",
+                    "elements": [
+                        {
+                            "name": "el_cleared",
+                            "issues": [{"code": "SSC-EWI-0001", "description": "gone"}],
+                        },
+                    ],
+                },
+                {
+                    "name": "public.wf_residual",
+                    "elements": [
+                        {
+                            "name": "el_residual",
+                            "issues": [{"code": "SSC-EWI-SSIS0004", "description": "stuck"}],
+                        },
+                    ],
+                },
+            ]
+            scan_path = unit / "planning" / "scan.json"
+            write_json(scan_path, scan)
+            write_json(
+                unit / "planning" / "prepass_receipt.json",
+                {
+                    "early_exit": False,
+                    "markers_in": 46,
+                    "markers_out": 28,
+                    "residual": [
+                        {
+                            "file": "public/wf_residual.sql",
+                            "codes": ["SSC-EWI-SSIS0004"],
+                        }
+                    ],
+                },
+            )
+            result = run_track_status("init", str(scan_path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("residual=1", result.stdout)
+            self.assertIn("cleared=1", result.stdout)
+            session = load_json(unit / "tracking" / "session_status.json")
+            by_name = {el["name"]: el for el in session["elements"]}
+            self.assertEqual(by_name["el_cleared"]["status"], "no-fix-needed")
+            self.assertEqual(by_name["el_cleared"].get("prepass_disposition"), "cleared_by_stage0")
+            self.assertEqual(by_name["el_residual"]["status"], "pending")
+            self.assertEqual(by_name["el_residual"].get("prepass_disposition"), "residual")
+            self.assertIn("SSC-EWI-SSIS0004", by_name["el_residual"].get("residual_codes", []))
+
+    def test_init_gate_only_receipt_keeps_pending(self) -> None:
+        """Hard-gate stub receipt without residual must not clear elements."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            scan_path = unit / "planning" / "scan.json"
+            write_json(scan_path, minimal_scan())
+            write_json(
+                unit / "planning" / "prepass_receipt.json",
+                {"early_exit": False},
+            )
+            result = run_track_status("init", str(scan_path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            session = load_json(unit / "tracking" / "session_status.json")
+            self.assertTrue(session["elements"])
+            for el in session["elements"]:
+                self.assertEqual(el["status"], "pending")
+                self.assertNotIn("prepass_disposition", el)
+
+
+class TestPrepassHardGate(unittest.TestCase):
+    """SNOW-4572888: refuse plan/agents without Stage-0 receipt."""
+
+    def test_init_refuses_without_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            scan_path = unit / "planning" / "scan.json"
+            write_json(scan_path, minimal_scan())
+            result = run_track_status("init", str(scan_path))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("prepass_receipt.json", result.stderr)
+
+    def test_init_allows_with_allow_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            scan_path = unit / "planning" / "scan.json"
+            write_json(scan_path, minimal_scan())
+            result = run_track_status("init", str(scan_path), "--allow-no-prepass")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--allow-no-prepass", result.stderr)
+
+    def test_init_roadmap_refuses_early_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            planning = unit / "stabilization" / "planning"
+            planning.mkdir(parents=True)
+            write_json(
+                planning / "prepass_receipt.json",
+                {"early_exit": True, "markers_in": 0, "markers_out": 0},
+            )
+            status_path = Path(tmp) / "session_status.json"
+            write_json(status_path, base_session(unit_path=str(unit)))
+            phases = json.dumps([
+                {
+                    "phase": 1,
+                    "name": "x",
+                    "goal": "g",
+                    "scope": "orchestration",
+                    "parallel_safe": False,
+                    "depends_on": [],
+                }
+            ])
+            result = run_track_status(
+                "init-roadmap", str(status_path), "--phases-json", phases
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("early_exit", result.stderr)
+
+    def test_init_roadmap_ok_with_residual_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp)
+            planning = unit / "stabilization" / "planning"
+            planning.mkdir(parents=True)
+            write_json(
+                planning / "prepass_receipt.json",
+                {"early_exit": False, "markers_in": 3, "markers_out": 1},
+            )
+            status_path = Path(tmp) / "session_status.json"
+            session = base_session(unit_path=str(unit))
+            session.pop("roadmap", None)
+            write_json(status_path, session)
+            phases = json.dumps([
+                {
+                    "phase": 1,
+                    "name": "residual",
+                    "goal": "fix leftovers",
+                    "scope": "orchestration",
+                    "parallel_safe": False,
+                    "depends_on": [],
+                }
+            ])
+            result = run_track_status(
+                "init-roadmap", str(status_path), "--phases-json", phases
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            session = load_json(status_path)
+            self.assertIn("roadmap", session)
 
 
 class TestPr1UsageStartPhase(unittest.TestCase):

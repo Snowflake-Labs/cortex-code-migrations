@@ -19,11 +19,11 @@ Tell the user:
 
 ## Step 0: Preflight
 
-1. `configure(project_dir=<project dir>, subagent_mode=true, snowflake_connection=<the user's target connection — the one they named for deployment, NOT the system-reminder "active SQL connection" which is the agent's inference account>)`. Read the appended migration-status block. Always migrate data — do not ask, and do not skip.
+1. `configure(project_dir=<project dir>, snowflake_connection=<user's deploy target, NOT the "active SQL connection">)`, **without** `subagent_mode`. Always migrate data — do not ask, and do not skip.
 
    On SQL Server, skip `data_infrastructure(mode="up")`: walkers run `migrate_data` / `validate_data` synchronously via `scai --direct`. For any other dialect, call `data_infrastructure(mode="up")` until it reports `ready` (follow `remediation` on `status="not_ready"`; a first local bring-up can take more than one call). `status="failed"` (a process exited at start), `"degraded"` (`skip_doctor` overrode doctor checks) or `"error"` (`doctor_failures`) never clears with another `up`: stop and escalate with the named checks. Relay `cost_reminder`.
 
-2. If `configure()` reports setup is not finished, read [../../setup/SKILL.md](../../setup/SKILL.md) then come back here.
+2. If setup is not finished, read [../../setup/SKILL.md](../../setup/SKILL.md), finish it, come back. Only then `configure(subagent_mode=true)`: the latch makes `configure` attach-only. Never kill or restart the MCP server.
 
 3. Quote any `schema_status_*: error(...)` from `configure()` to the user and in the final report. For `DMG0011` report the message's cause; suggest upgrading the orchestrator or re-enabling auto-update only if it says `migrate-schema` is unsupported.
 
@@ -75,12 +75,12 @@ Re-read both whenever a child returns; no `details=true`. Do not read `notes[].a
 
 Do not call `my_objects_summary`, `my_objects_details`, `next_task`, `task_views`, or `hub(mode="status")` for dispatch.
 
-If Cortex explicitly reports a walker cancelled, killed, failed, or completed while the board still shows it `running`, call `agent_output(agent_id=<its stored resume id>, wait=false)` once. That is terminal-status reconciliation, not polling: its PostToolUse hook drops the dead ledger row and mirrored claim, so the open claim reappears in `next_objects` `leftover_claims`. Never call `agent_output` otherwise.
+If Cortex explicitly reports a walker cancelled, killed, failed, or completed while the board still shows it `running`, call `agent_output(agent_id=<its stored resume id>, wait=false)` once. Reconciliation, not polling: its hook drops the dead ledger row and claim, which returns in `leftover_claims`. Never call `agent_output` otherwise.
 
 | Field | Use |
 |---|---|
 | `bucket` | `ready` / `blocked` / `done` / `escalated` / `errored` |
-| `flight` | `running` or `idle` → that object already has a live child; do not first-send. `idle` is unsettled — re-read. `none` with `agentId` is a harvested waiter — do not first-send; later-send only on a wake or a 2c continue. |
+| `flight` | `running` or `idle` → that object already has a live child; do not first-send. `idle` is unsettled — re-read. `none` with `agentId` is a harvested waiter — do not first-send; later-send only on a wake, a 2b resume, or a 2c continue. |
 | `agentId` | Conversation UUID when `flight` is `running`/`idle`, or when a harvested waiter still carries one |
 | `walkerRunning` | Live-child slot count. `free_slots` = `N` − this |
 | `hailMaryMode` | Absent = off. `on` = last-ditch after ordinary paths. `full` = any escalation |
@@ -95,7 +95,9 @@ migration_status(mode="next_objects", limit=<free_slots>)
 
 If it has `testbed_helpers`, send them first (Step 1c).
 
-`leftover_claims` is `{object_id, display_name}` — open claims with **no walker**. Waiters, live children and parked/blocked walks are omitted. **Before waiting, first-send leftovers** (new child, no `resume`), at most `free_slots`; spawn from `objects` for any slots left.
+`resume_waiters`: harvested waiters no relay wake will resume. **Resume each first**: `task(resume=<agent_id>)` with its `prompt` (`guidance:` if `answered` has it); a failed one returns in `leftover_claims`.
+
+`leftover_claims` is `{object_id, display_name}` — open claims with **no walker**. Waiters, live children and parked/blocked walks are omitted. **Before waiting, first-send leftovers** (new child, no `resume`); spawn from `objects` for any slots left.
 
 Hand each `object_id` to its child — **the child claims**. Never call `transition_status(status="begin")` yourself: the agent that does the work owns the claim. A spawn that dies before `begin` returns on the next `next_objects` pull; a child that dies after `begin` returns via `leftover_claims`.
 
@@ -111,7 +113,7 @@ Never pass `fork_conversation_history`. Do not send again for a board `blocked` 
 
 **First send** — no conversation UUID. One `task` call per object, `description` set, no `resume`. **Pass the entry's `walker_prompt` from `next_objects` verbatim as the prompt** (`objects` and `leftover_claims` both carry it); append only a `reason:` line from a `reopened` return. It already holds `guidance:` from `answered`. The task hook denies any other first send, so do not write or extend the prompt yourself. On `walker_prompt_warning`, append `guidance:` yourself for any object listed under `answered`.
 
-`task` returns `agentId` (UUID). Store it as this object's conversation id. A later `task(resume=…)` returns a **different** UUID (wait handle for that send) — do not overwrite the stored conversation id with it.
+`task` returns `agentId` (UUID). Store it as this object's conversation id. A later `task(resume=…)` returns a **different** UUID (a wait handle) — do not overwrite the stored conversation id with it.
 
 Do not tell the child to load `snowflake-migration:migration`, or add retry limits, return schemas, or "don't escalate" — the agent definition is the contract.
 
@@ -145,11 +147,11 @@ Headless: ending the turn kills every child. **Top off, then wait.** Do not star
 
 A `Background agent finished` line, a Monitor `wake up <parent session id>`, and a `hub(mode="wait")` return mean re-read 2a/2b.
 
-Wait once after every free slot is filled: `hub(mode="wait", confirm=true, cursor=<last>, timeout_secs=60)`, then 2a/2b. It returns once a walker finishes or completes a task another object waits on; keep its `cursor` for the next wait. Without `confirm=true` it does not block. Never `bash sleep`. Do not wait while 2b would return objects.
+Wait once after every free slot is filled: `hub(mode="wait", confirm=true, cursor=<last>, timeout_secs=60)`, then 2a/2b. It returns once a walker finishes or completes a task another object waits on; keep its `cursor` for the next wait. Without `confirm=true` it does not block. Never `bash sleep`.
 
 Arm **one** Monitor for the wave: `orchestrator_watch.watch_command` from `configure`, `hub(mode="status")`, or `job_status(monitor=true)`, `persistent: true`. Each line is an instruction.
 
-A wake `wake up <UUID> and ask it to check new event from relay. …` is a later send: `task(resume=<that UUID>)` with the `relay_wake:` line. That UUID is the child's `agentId`. A wake naming the parent session id means 2a/2b. After `task_invalidator` reopens defective units, 2b first-sends them; the waiter that parked stays harvested until those walks finish.
+A wake `wake up <UUID> and ask it to check new event from relay. …` is a later send: `task(resume=<that UUID>)` with the `relay_wake:` line. After `task_invalidator` reopens defective units, 2b first-sends them; the waiter that parked stays harvested until those walks finish.
 
 Report from the board, not from a child's final JSON.
 
@@ -208,7 +210,7 @@ The loop ends when all four hold:
 
 - nothing in flight (`walkerRunning` is 0, `hailMaryRunning` is 0, no `flight=idle`, and no object `waiting` on a relay job),
 - the board has no `ready` objects (`escalated` / `blocked` do not block termination),
-- `next_objects` is empty and `leftover_claims` is empty,
+- `next_objects`, `leftover_claims` and `resume_waiters` are empty,
 - every remaining object is `escalated`, `blocked`, `done`, `errored`, or out of scope.
 
 Do not send hail_mary to satisfy 2f when `hailMaryMode` is `on`. When `full`, remaining `escalated` rows that have not had a hail_mary send (and are not in the never-while list) are still work — dispatch them before stop. After hail_mary `needs_repair` / `refused`, that object may stay escalated.

@@ -4,6 +4,8 @@ This module provides the path resolver for the visible stabilization/ folder.
 
 All scripts MUST use these functions instead of assembling paths ad hoc.
 """
+import os
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -134,3 +136,19 @@ def friction_notes_path(code_unit_dir: str | Path) -> Path:
     does not require this file to exist.
     """
     return tracking_dir(code_unit_dir) / "friction-notes.md"
+
+
+def iter_unit_files(unit_dir: str | Path, suffixes: tuple[str, ...] | None = None) -> Iterator[Path]:
+    """Yield converted files of a unit, never descending into its ``stabilization/`` folder.
+
+    ``stabilization/`` holds artifacts and the ``original/`` snapshot (a full copy of the
+    unit). Walking it re-reads every converted file and makes dbt projects and mapping
+    procedures appear twice. Only the unit-root ``stabilization/`` is pruned.
+    """
+    root = Path(unit_dir)
+    for dirpath, dirnames, filenames in os.walk(root):
+        if Path(dirpath) == root and "stabilization" in dirnames:
+            dirnames.remove("stabilization")
+        for name in filenames:
+            if suffixes is None or name.lower().endswith(suffixes):
+                yield Path(dirpath) / name

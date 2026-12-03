@@ -140,8 +140,8 @@ them would hang on unanswered questions.
 
 A leftover whose child is gone and whose object is not done is not terminal.
 First-send a new child. Do not treat an empty `next_objects.objects` as an empty
-wave while `leftover_claims` is non-empty or a retained conversation is still
-waiting. Credential or OAuth expiry is not a human product decision; the run
+wave while `leftover_claims` or `resume_waiters` is non-empty or a retained
+conversation is still waiting. Credential or OAuth expiry is not a human product decision; the run
 cannot continue until the owner refreshes authentication.
 
 A ready object with nothing in flight must be dispatched or parked. If an

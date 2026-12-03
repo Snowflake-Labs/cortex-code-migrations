@@ -120,8 +120,30 @@ On every invocation:
 
    Store the flavor in session. **dbt flavor** runs the standard path below unchanged. **Scripting flavor** replaces the data-flow half of stabilization with the mapping-procedure pair (proc-test-gen → proc-fixer) while keeping the orchestration half identical — see [Scripting Flavor Routing](#scripting-flavor-routing). In the guided flow, whether a scripting unit reaches this skill is controlled upstream by the migration state machine; when it does — or on direct invocation — proceed with the scripting path.
 1. Check if `{UNIT}/stabilization/tracking/STATE.md` exists
-2. **If no STATE.md** → new unit → run **Planning Workflow**
-3. **If STATE.md exists** → read it → run **Execution Workflow** for next pending phase. If status is "Ready to execute" (or next-action is Execute Phase N) and Phase N has no cortex task / `start-phase` has not run, that is the post-ROADMAP stall: **start Execution Step 2 in this turn**. Do not wait for a subagent.
+2. **If no STATE.md** (new unit): take the converter snapshot, then run the mandatory Stage-0 Stabilize Compiler prepass **before Planning or any agent wave**. Do **not** rerun Stage-0 when `STATE.md` already exists.
+   ```bash
+   uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/backup_unit.py {UNIT}
+   uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/stabilize_prepass.py {UNIT}
+   ```
+   `stabilize_prepass.py` also snapshots `{UNIT}/stabilization/original/` when that folder is missing. `backup_unit.py` never refreshes an existing `original/` (converter snapshot stays intact for `sync_guard`).
+   - Writes `{UNIT}/stabilization/planning/prepass_receipt.json` and `phases/S0-prepass/timing.json`.
+   - **Do not** author a ROADMAP or spawn test-gen/fixer agents until this receipt exists.
+   - If `early_exit: true` (no `!!!RESOLVE EWI!!!` markers): still run Planning [Step 1b](#step-1b-detect-platform), [Step 2](#step-2-scan-unit) (`scan_unit.py` → `planning/scan.json`) and [Step 3](#step-3-initialize-tracking) (`track_status.py init`) — `batch-update` needs `session_status.json`, and the Final Validation report reads `scan.json`. Then run a baseline test, mark **only `pending`** elements `no-fix-needed` via `track_status.py batch-update` (never overwrite `test-failed` / `needs-user` / `fixed`), and proceed to Final Validation / close — skip the rest of Planning and agent TDD.
+   - If `agent_required: true`: continue Planning/Execution **only for residual markers** listed in the receipt. Prefer high-quality residual agents with mandatory retest — do **not** optimize by switching to cheaper/weaker models as the primary lever.
+3. **If no STATE.md** → new unit → run **Planning Workflow** (after Stage-0)
+4. **If STATE.md exists** → skip Stage-0 → read it → run **Execution Workflow** for next pending phase. If status is "Ready to execute" (or next-action is Execute Phase N) and Phase N has no cortex task / `start-phase` has not run, that is the post-ROADMAP stall: **start Execution Step 2 in this turn**. Do not wait for a subagent.
+
+> **Telemetry:** every stabilize stage should write `phases/<stage>/timing.json` via `scripts/timing.py` (markers_in/out, wall_ms, agent_count, sql_calls).
+
+### Residual agent protocol (Wave 2)
+
+When Stage-0 leaves residual markers (`agent_required: true`), residual agents must:
+
+1. **Scope:** receive only the receipt `residual` list (file + codes) plus nearby library neighbors — not the full unit EWI dump.
+2. **Verify:** mandatory retest/smoke before marking any element `fixed` / `test-passed`.
+3. **Bound attempts:** after a small fixed attempt budget (default 2 fixer cycles per residual cluster), fail-closed to `needs-user` — never silent `NULL` stubs.
+4. **Parallelize** independent residual clusters; do **not** switch to a cheaper/weaker model as the primary performance lever.
+5. **Record** disposition in `session_status` (`prepass_disposition` / `residual_codes`) and append fix-log entries for every successful rewrite.
 
 ---
 
@@ -129,7 +151,18 @@ On every invocation:
 
 When the user names a queue of units, or says "continue" / "next unit" / "run next phase", record the known answers the first time — unit folder, source path, platform, test database — and reuse them. Skip the Step 1, Step 4, and Step 9 stopping points when those answers are already known. Still derive a fresh per-unit schema (`ETL_FIX_{UNIT}`). Still show the ROADMAP, but do not block on approval unless the user asked to review each unit or this unit's plan deviates from the queue. A single named unit, on its first invocation, still stops at all three. Resumption of an in-progress unit is still governed by STATE.md.
 
-When a unit finishes — final validation passes, or close-unit succeeds — update the queue in the same turn, before starting the next unit. If the user did not name a queue file, use `stabilization-queue.md` in the directory that holds the unit folders. Move that unit from remaining to done. A finished unit must not still be listed as remaining.
+**Multi-unit claim walker:** when several units share an `_etl` root (or workers run in parallel), claim the next package with `scripts/unit_walker.py` instead of picking from the markdown queue by hand. Pass a **unique `--worker` per agent** (do not rely on `$USER`) and reuse that same id on release:
+
+```bash
+WORKER="agent-$(uuidgen)"   # or this Task/agent id
+uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/unit_walker.py {ETL_ROOT} --max-units 1 --worker "$WORKER"
+# when the unit closes:
+uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/unit_walker.py {ETL_ROOT} --worker "$WORKER" --release {UNIT_NAME}
+```
+
+`ETL_ROOT` is typically `{PROJECT}/snowflake/_etl`. Claims are exclusive (skip `done`; lease expires). Prefer warm-starting the Stage-0 library from earlier units (`stabilization-library/`) before the next claim.
+
+When a unit finishes — final validation passes, or close-unit succeeds — update the queue **and** release the walker claim in the same turn, before starting the next unit. If the user did not name a queue file, use `stabilization-queue.md` in the directory that holds the unit folders. Move that unit from remaining to done. A finished unit must not still be listed as remaining.
 
 ## Scripting Flavor Routing
 
@@ -215,7 +248,7 @@ Ask the user for:
 
 ### Step 1b: Detect Platform
 
-1. **Auto-detect from file extension**: `.dtsx` → `ssis`, `.yxmd` → `alteryx`, `.item` → `talend`, `.xml` → ask user to confirm platform
+1. **Auto-detect from file extension**: `.dtsx` → `ssis`, `.yxmd` → `alteryx`, `.item` → `talend`, `.xml` → ask user to confirm platform. These slugs are internal routing data: when you ask or tell the user, never name an ETL platform other than SSIS, Informatica PowerCenter, Apache Hop and Pentaho, unless the user named it
 2. **If ambiguous**, ask the user which platform via `ask_user_question`
 3. **Fallback rule**: if no platform was named by the user or established from an original source file (omitted/ambiguous), or a named platform has no `{SKILL_DIR}/platforms/{PLATFORM_ID}/` directory, set `{PLATFORM_ID}` = `unsupported` instead of proceeding with a missing pack. A remediation brief's `platform` field describes where its findings originated; it is **not** source-platform evidence and must not override this fallback. Never pass that field to `scan_unit.py --platform`. Never carry a null or made-up platform into Step 2 — `scan_unit.py` re-derives and records this same fallback independently.
 4. **Read the platform profile** from `{SKILL_DIR}/platforms/{PLATFORM_ID}/platform-profile.md`
@@ -235,11 +268,18 @@ If scan_unit.py fails, check: (1) unit folder contains a `.sql` orchestration fi
 
 ### Step 3: Initialize Tracking
 
+Requires `{UNIT}/stabilization/planning/prepass_receipt.json` (Stage-0). Use `--allow-no-prepass` only when resuming a pre-Wave-2 unit.
+
 ```bash
 uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/track_status.py init {SCAN_JSON}
 ```
 
-Output: `{UNIT}/stabilization/tracking/session_status.json` — all elements start `pending`.
+Output: `{UNIT}/stabilization/tracking/session_status.json`. Elements are seeded from the receipt:
+- `early_exit: true` → all elements (and dbt projects) `no-fix-needed`
+- otherwise → residual markers stay `pending`; Stage-0-cleared work is `no-fix-needed`
+- never overwrites non-`pending` terminal statuses
+
+Build the ROADMAP only for remaining `pending` elements (residual-only).
 
 
 ### Step 3b: Apply Remediation Brief
@@ -274,13 +314,11 @@ uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/track_status.py set-test
 
 ### Step 5: Backup and Strip Dead Code
 
-Snapshot the unit directory before stripping:
+Ensure `{UNIT}/stabilization/original/` holds the **converter** snapshot (not Stage-0 output). Entry Step 2 already created it before the prepass. Call backup only if that folder is missing — `backup_unit.py` refuses to refresh an existing snapshot:
 
 ```bash
 uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/backup_unit.py {UNIT}
 ```
-
-This creates `{UNIT}/stabilization/original/` with a copy of the unit excluding the `stabilization/` sub-tree.
 
 Never register the backup as a registry target. dbt-quality skips `**/stabilization/original/**` by default. See [registry-consolidation](../../../dbt-quality/references/registry-consolidation.md).
 

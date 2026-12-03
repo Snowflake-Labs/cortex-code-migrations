@@ -24,6 +24,8 @@ Prefer the **native server-side export** when the user’s bucket matches the di
 
 Do not set a strategy the platform does not support (parser rejects it). Examples: Redshift + `write_nos`, BigQuery + `cloud_direct`.
 
+Validation never takes `prestaged` (a migration-only strategy that loads files the user already put in the bucket). When the migration default is `prestaged`, `scai data validate generate-config` keeps `regular` extraction for validation.
+
 ## Workflow YAML
 
 Under the generated validation workflow (`validationConfiguration`, not `defaultTableConfiguration`):

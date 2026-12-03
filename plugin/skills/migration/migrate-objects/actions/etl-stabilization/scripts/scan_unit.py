@@ -161,10 +161,21 @@ def assess_dbt_health(project_path: Path) -> dict:
     return health
 
 
+def _prune_stabilization(unit_path: Path, root: str, dirs: list[str]) -> None:
+    """Stop os.walk from entering the unit's own ``stabilization/`` folder.
+
+    Stage-0 snapshots the whole unit into ``stabilization/original/`` before the scan runs,
+    so descending there reports every dbt project and mapping procedure a second time.
+    """
+    if Path(root) == Path(unit_path) and "stabilization" in dirs:
+        dirs.remove("stabilization")
+
+
 def find_dbt_projects(unit_path: Path) -> list[dict]:
     """Find all subdirectories containing dbt_project.yml."""
     projects = []
     for root, dirs, files in os.walk(unit_path):
+        _prune_stabilization(unit_path, root, dirs)
         if "dbt_project.yml" in files:
             project_root = Path(root)
             rel = os.path.relpath(root, unit_path)
@@ -269,6 +280,7 @@ def find_mapping_procs(unit_path: Path, orch_file: Path | None = None) -> list[d
     orch_resolved = orch_file.resolve() if orch_file else None
     procs: list[dict] = []
     for root, _dirs, files in os.walk(unit_path):
+        _prune_stabilization(unit_path, root, _dirs)
         for fn in sorted(files):
             if not fn.endswith(".sql"):
                 continue
@@ -313,6 +325,14 @@ def _is_ai_first_flat_reports_dir(candidate: Path) -> bool:
     )
 
 
+def _safe_iterdir(directory: Path) -> list[Path]:
+    """List a directory, treating an unreadable one (e.g. a macOS-protected ancestor) as empty."""
+    try:
+        return list(directory.iterdir())
+    except OSError:
+        return []
+
+
 def find_reports_dir(unit_path: Path) -> Path | None:
     """Walk upward from the unit folder for the directory that states the ETL assessment.
 
@@ -338,7 +358,7 @@ def find_reports_dir(unit_path: Path) -> Path | None:
 
     for current in ancestors:
         lowercase_reports_root = next(
-            (child for child in current.iterdir() if child.name == "reports"),
+            (child for child in _safe_iterdir(current) if child.name == "reports"),
             None,
         )
         if lowercase_reports_root is not None:
