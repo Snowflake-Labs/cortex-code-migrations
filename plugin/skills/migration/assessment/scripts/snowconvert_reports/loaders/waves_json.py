@@ -21,6 +21,13 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from ..conversion_status import STATUS_MISSING
+
+# The category ``inventory_categories`` gives a missing reference, whatever its type.
+MISSING_CATEGORY = "MISSING"
+# The category ``waves_from_registry`` gives a parameter reference.
+PARAMETER_REF_CATEGORY = "PARAMETER_REF"
+
 
 class WavesJsonAdapter:
     def __init__(self, json_path: str | Path) -> None:
@@ -67,6 +74,22 @@ class WavesJsonAdapter:
                 counts[cat] = counts.get(cat, 0) + 1
             return counts
         return self._cache("objects_by_type", build)
+
+    def inventory_categories(self) -> dict[str, int]:
+        """``objects_by_type``, with every missing reference under ``MISSING``
+        instead of its type: the Workload Inventory counts them under Other.
+        Parameter references keep ``PARAMETER_REF`` even when missing, since
+        the inventory leaves them out."""
+        def build() -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for obj in self._data.get("objects", []):
+                if obj.get("conversionStatus") == STATUS_MISSING and obj.get("category") != PARAMETER_REF_CATEGORY:
+                    cat = MISSING_CATEGORY
+                else:
+                    cat = obj.get("category") or "UNKNOWN"
+                counts[cat] = counts.get(cat, 0) + 1
+            return counts
+        return self._cache("inventory_categories", build)
 
     def conversion_status_counts(self) -> dict[str, int]:
         def build() -> dict[str, int]:

@@ -238,11 +238,13 @@ Show the user:
 - source and Snowflake read counts;
 - empty sink checks, and each in-place sink's source row count.
 
-Only after the YAML contains non-empty `comparison.tables` or declares `comparison.sink: none`, arrangement is confirmed, and the user accepts the settings:
+Only after the YAML contains non-empty `comparison.tables` or declares `comparison.sink: none`, arrangement is confirmed, and the user accepts the settings in a reply — their message in a later turn, never your own conclusion that the settings look right, run:
 
 ```text
 transition_status(status="advance", task="validateEtlSeed", outcome="completed", where="id = '{ETL_ID}'")
 ```
+
+Until then, end your turn on the question and leave `validateEtlSeed` started.
 
 The machine then routes to `validateEtlValidate`. Read its skill (the advance result's
 `skillPath`) and follow it from its Step 1 pre-flight (`--check-env`); do not jump straight to

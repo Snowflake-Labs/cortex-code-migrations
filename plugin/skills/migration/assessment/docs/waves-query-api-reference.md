@@ -373,7 +373,6 @@ Source: `ai/plugin/skills/migration/assessment/business-use-cases/`
 | `SKILL.md` | ~162 | `find` | Match candidate use cases to what the customer named |
 | `SKILL.md` | ~207 | `flow --id` | Trace a landing object's flow |
 | `SKILL.md` | ~213 | `relations`, `find`, `downstream` | Direct edges, search, and downstream reach |
-| `references/context-pass.md` | ~34 | `find --name <word>` | Match an outcome word to objects |
 | `references/context-review.md` | ~52, ~84 | `find --name` | Confirm a named object, and find heavily read objects that no use case contains |
 | `references/adjudication.md` | ~52 | `flow --id` | Jobs that produce a candidate landing table |
 | `references/other-objects.md` | ~29 | `flow --id` (with `catalog_draft.py landing`) | Flow of a landing object |

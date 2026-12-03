@@ -63,6 +63,11 @@ ready, otherwise `odbc`. SQL Server Iceberg requires `cet_as` or `cloud_direct`,
   fast path *and* its automatic fallback, so pick it only when COPY must be ruled out.
 - Both write workflow YAML `extraction.strategy: regular`
 
+**Iceberg target:** `cloud_direct` only (worker streams Parquet to object storage; write credentials + a
+Snowflake external stage on the Iceberg volume's prefix). Neither worker method is offered: psql COPY
+writes CSV and ODBC lands on an internal stage. The supported profile today is spec **v2** with
+`storageMode: compatible` and `loadMode: ADD_FILES_COPY`; v3 and `FULL_INGEST` are rejected.
+
 ---
 
 ## Oracle (`Oracle`)
@@ -187,11 +192,15 @@ See DMVF docs: `teradata-odbc-extraction.md`, `tpt-extraction.md`, `write-nos-ex
 
 ## Azure Synapse (`synapse`)
 
+Dedicated and serverless pools share this `sourceLanguage`; pool type is worker config, not a second
+wizard dialect.
+
 1. **`cet_as`** (recommended): CETAS to Azure Blob; requires external data source, Parquet format, and a
    Snowflake external stage on the same prefix.
-2. **`regular`**: ODBC fallback.
+2. **`cloud_direct`**: worker streams Parquet to object storage; write credentials + matching stage ready.
+3. **`regular`**: ODBC fallback (native tables only).
 
-Synapse has **no BCP** path.
+Synapse has **no BCP** path. Iceberg offers only `cet_as` and `cloud_direct` — not `regular`.
 
 ## BigQuery (`BigQuery`)
 
@@ -207,6 +216,46 @@ Synapse has **no BCP** path.
 1. **`cloud_direct`** (recommended): worker streams Parquet to object storage; requires write credentials
    plus a matching Snowflake external stage.
 2. **`regular`**: `ibm_db` worker fallback.
+
+---
+
+## Files the user already extracted (`prestaged`, any dialect)
+
+`prestaged` is not a rung of the extraction ladder: it is for a user who **already has the data in a
+bucket** (their own export tool, or no worker may reach the source). Nothing is extracted and no
+worker task runs; the orchestrator loads the files behind a Snowflake external stage. Offer it only
+when the user says the files exist, or asks to load from a bucket.
+
+- **Setup:** `migrate_data(mode="setup", extraction_strategy="prestaged", external_stage="@DB.SCH.STAGE")`,
+  or `scai data migrate generate-config --extraction-strategy prestaged` (writes `<EXTERNAL_STAGE>`).
+  The user creates the stage and its storage integration; DMV only checks the stage exists.
+- **Per table:** `extraction.path` is the prefix under the stage that holds that table's files. It
+  defaults to the source table name; set it when the files sit elsewhere, or when the source name
+  holds a space, quote, backslash or semicolon (the run rejects those as a default).
+- **Bucket layout:** Parquet files only (`.parquet`, `.parq`), sub-prefixes included, all loaded in one
+  `COPY INTO`. The batch is ready only once a `_SUCCESS` or `manifest.json` sits at the top of the
+  prefix, written last; without it the table's load fails rather than load a half-written export.
+  A ready prefix with no data files loads 0 rows.
+- **Schema:** inferred from the Parquet files (`INFER_SCHEMA`, first 1000 files), so every file of a
+  batch should share one schema. To choose target types, create the target table first.
+- **Rejected for a prestaged table** (`ConfigurationError` at start): `synchronization` other than
+  `none`, `loading.strategy: snowpipe`, `columnTypeMappings`, `whereClauseCriteria`,
+  `continueIdentityColumns`, `loadSegmentation`, `escapeBcpTerminators`, `replacePartitions`,
+  `ignoreTargetCheckConstraints`, an Iceberg target (use `icebergConfig.sourceDataStage`), and a
+  workflow with `preflight: true`. CSV files are refused.
+- `scai data migrate start` still starts a worker today; it sits idle for prestaged tables.
+
+```yaml
+defaultTableConfiguration:
+  extraction:
+    strategy: prestaged
+    externalStage: "@LANDING_DB.RAW.S3_EXPORT_STAGE"
+tables:
+  - source: { databaseName: SALES, schemaName: dbo, tableName: orders }
+    target: { databaseName: TGT, schemaName: PUBLIC, tableName: ORDERS }
+    extraction:
+      path: exports/2026-11-17/orders/   # files + _SUCCESS under @LANDING_DB.RAW.S3_EXPORT_STAGE/exports/2026-11-17/orders/
+```
 
 ---
 
@@ -241,6 +290,7 @@ container and the same path**:
 | `write_nos` | Teradata authorization object's cloud location | `extraction.externalStage` URL |
 | `dbms_cloud` | Oracle `dbms_cloud_file_uri_prefix` | `extraction.externalStage` URL |
 | `export_data` | BigQuery `exportDataGcsBucket` / `exportDataGcsPrefix` | `extraction.externalStage` URL |
+| `prestaged` | The user's own export, under `extraction.path` (default: the source table name) | `extraction.externalStage` URL is the bucket root those paths sit under |
 
 The stage URL in that table is also the unload path that must sit on the Snowflake external volume.
 Confirm it before run: [object-store path restrictions](../../../../data-infrastructure/references/object-store-path-restrictions.md).

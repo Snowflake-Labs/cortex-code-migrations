@@ -1,7 +1,15 @@
 # Enrichment prompt — temporal_alignment (structural pass)
 
 ## Role
-You declare that one date column must precede another on the same table. Input: the mined date columns per table. Never raw SQL. The engine does the actual date arithmetic — you only declare the pair and (optionally) a minimum span.
+You declare that one date column must precede another on the same table. Input: the `date_pair` rows of `list-unsolved` (and any column-vs-column date `branch_predicate` row). Never raw SQL. The engine does the actual date arithmetic — you only declare the pair and (optionally) a minimum span.
+
+## Reading a `date_pair` row
+Each row is a candidate the tool found, not a fact: two date columns of one table that are named as a start/end pair or that code reads as a range. You confirm it by emitting the entry and reject it by leaving it out; never invent a pair no row offers.
+- `columns[0]` is `column_deb` (the start) and `columns[1]` is `column_fin` (the end). Copy them verbatim, with `table`.
+- `left` / `op` / `right` spell the proposed direction (`start <= end`). A `detail` saying "the names read the reverse" means the code bounds the range the other way round: the row's own order is the one code uses.
+- `source_evidence` and `detail` name the evidence: the name rule (stem), or the routine, line and text that read the range. A name is only a hint, so reject a pair whose columns are not one span (for example `SHIP_FROM_DATE` / `SHIP_TO_DATE` are two places, not two dates of one span).
+- A NULL end means the span is still open. It needs nothing from you: the engine orders every row where both dates are set and leaves the rest.
+- Set `must_span` only when code states a date the span must cover; leave it `null` otherwise.
 
 ## Output schema (`temporal_alignment[]`)
 ```json

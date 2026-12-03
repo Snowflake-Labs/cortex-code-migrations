@@ -33,7 +33,7 @@ assessment's job — do that here only if the user asks a direct question.
 
 - Migration project initialized (`scai init`)
 - Source SQL in `source/` **or** ETL to convert:
-  - native ETL under `source/_etl/` (SSIS `.dtsx` or Informatica PowerCenter XML repo export), or
+  - native ETL under `source/_etl/` (SSIS `.dtsx`, Informatica PowerCenter XML repo export, or IBM DataStage `.dsx`), or
   - AI-First ETL registered in the Code Unit Registry with `kind: etl` and the source
     document vendored under `source/_etl_aifirst/<platform>/` (unlisted platforms live
     on `extensions.sourcePlatform` — never faked as SSIS or Informatica)
@@ -82,7 +82,8 @@ SSIS or Informatica packages — do not ask any ETL question, go straight to Ste
 ETL in this project reaches convert through one of two roots, kept apart on purpose:
 
 - **Native ETL** — `source/_etl/`. Populated by `scai code add` during register. Only
-  SSIS `.dtsx` and Informatica PowerCenter XML repo exports live here; the native
+  SSIS `.dtsx`, Informatica PowerCenter XML repo exports and IBM DataStage `.dsx`
+  exports live here; the native
   `EtlFileClassifier` is what fills it and is deliberately not widened for other
   platforms.
 - **AI-First ETL** — vendored under `source/_etl_aifirst/<platform>/` and registered
@@ -90,8 +91,7 @@ ETL in this project reaches convert through one of two roots, kept apart on purp
   stated platform on `extensions.sourcePlatform`. Written by the register skills'
   `import_aifirst_etl.py` helper (lossless copy + enumeration) and the MCP
   `create_registry_unit` tool the register skill calls once per source document
-  (Talend, Alteryx, Informatica Cloud / IICS, DataStage, Apache Hop, Pentaho, Azure Data
-  Factory, or anything else the user names).
+  (Apache Hop, Pentaho, or any other platform the user names).
 
 **Read both.** Check `source/_etl/` for a native platform, then ask the Code Unit
 Registry for AI-First platforms:
@@ -113,13 +113,15 @@ the registry is the system of record.
 > reclassify.
 
 Classify the **native** ETL platform from the files when extensions are decisive —
-`.dtsx` is **SSIS**, Informatica PowerCenter repo export is XML. If the files under
-`source/_etl/` are ambiguous, ask via `ask_user_question` (`multiSelect = false`):
+`.dtsx` is **SSIS**, `.dsx` is **IBM DataStage**, Informatica PowerCenter repo export is
+XML. If the files under `source/_etl/` are ambiguous, ask via `ask_user_question`
+(`multiSelect = false`):
 
 > "Which ETL platform is the native ETL code from?"
 >
 > 1. **SSIS**
 > 2. **Informatica Power Center**
+> 3. **IBM DataStage (Preview)**
 
 - If `source/_etl/` is **missing or empty**, skip the native ETL prompts.
 - If it contains **SSIS** (`.dtsx`), do not route it to AI-First. Follow [references/ssis-target.md](references/ssis-target.md) before any dbt question. It asks dbt or Snowflake Scripting, sets `SSIS_SCRIPTING_MODE` for Step 4 when Snowflake Scripting is chosen, and for dbt loads `../dbt-consolidation/SKILL.md` and then [references/ssis-dynamic-tables.md](references/ssis-dynamic-tables.md).
@@ -129,25 +131,26 @@ Classify the **native** ETL platform from the files when extensions are decisive
        > 1. **dbt**: each mapping becomes a dbt model orchestrated by Snowflake Tasks. Supports ETL stabilization and deploy.
        > 2. **Snowflake Scripting** (Preview): each mapping becomes a standalone Snowflake stored procedure the Task graph calls. Supports ETL stabilization and deploy."
        Do not label either option recommended.
-    2. If the answer is **dbt** and SSIS is absent or chose Snowflake Scripting, load `../dbt-consolidation/SKILL.md`. For Informatica with no dbt SSIS it asks one question: consolidate dbt projects and models by folder, generate 1 project per mapping, or consolidate into a single dbt project. Return here when complete. When SSIS also chose dbt, the SSIS bullet above loads `dbt-consolidation` once after both answers.
+    2. If the answer is **dbt** and SSIS is absent or chose Snowflake Scripting, load `../dbt-consolidation/SKILL.md`. For Informatica with no other platform on dbt it asks one question: consolidate dbt projects and models by folder, generate 1 project per mapping, or consolidate into a single dbt project. Return here when complete. When SSIS also chose dbt, the SSIS bullet above loads `dbt-consolidation` once after both answers.
     3. If the answer is **Snowflake Scripting**, set `SCRIPTING_MODE = true` for Step 4. Do **not** load `dbt-consolidation`.
 
     Persist the choice with the MCP `configure` tool: `etl_informatica_target = "dbt"` or `"scripting"`. When the target is Snowflake Scripting, the `--informatica-to-snowflake-scripting` convert flag in Step 4 additionally records the project-level `etl_target` in `project.yml`, which gates deploy on stabilization for these units.
 
-    These questions are still required: the conversion target is not something `scai code add` can infer from the imported files. **Informatica Cloud / IICS is a different platform** — it is AI-First, not native, and the two Informatica flavors must not share this prompt.
+    These questions are still required: the conversion target is not something `scai code add` can infer from the imported files. Only Informatica PowerCenter is native: any other Informatica product is AI-First, not native, and must not share this prompt.
+- If it contains **IBM DataStage** (`.dsx`), do not route it to AI-First. DataStage is native and in Preview: say so once when you tell the user what convert will cover. Its only target is dbt: each job becomes a dbt project, and sequence jobs become a Snowflake task graph. Ask no conversion-target question and set no scripting flag for it. It still gets the consolidation question: if `dbt-consolidation` already ran for SSIS or Informatica above, that one shared question covered DataStage too, so do not load it again; otherwise load `../dbt-consolidation/SKILL.md` now and return here when complete. `register` already put every job in the Code Unit Registry with `source.platform = 'dataStage'`.
 
 Then handle the AI-First ETL side. If `query_registry` returned one or more `kind:
 etl` rows with `extensions.sourcePlatform` set, set `<AIFIRST_ETL_PATH> =
 source/_etl_aifirst/` and keep the returned rows for Step 4.5: each row carries the
 `id`, the platform on `extensions.sourcePlatform`, and the vendored source at
-`files.source.path`. Common platforms you will see include **Talend**, **Alteryx**
-(`.yxmd`), **Informatica Cloud / IICS**, **DataStage** (`.dsx`), **Apache Hop** (`.hpl`
-/ `.hwf`), **Pentaho** (`.ktr` / `.kjb`), and **Azure Data Factory**, but any other name the user typed is valid —
-Step 4.5 passes it through.
+`files.source.path`. Common platforms are **Apache Hop** (`.hpl` / `.hwf`) and
+**Pentaho** (`.ktr` / `.kjb`), but any other name the user typed is valid — Step 4.5
+passes it through. When you talk to the user, never name an ETL platform other than SSIS,
+Informatica PowerCenter, IBM DataStage, Apache Hop and Pentaho unless it is the name the user gave.
 
 If the registry has no AI-First ETL rows but the user tells you mid-conversation that
-they have an unsupported ETL platform, load
-`../register-code-units/add-code-units/SKILL.md` (Step 4, option 4) to run the copy
+they have an ETL platform SnowConvert does not support natively, load
+`../register-code-units/add-code-units/SKILL.md` (Step 4, the ETL platform card) to run the copy
 helper and call `create_registry_unit`, then come back here. Do not stash a raw
 external path as `<AIFIRST_ETL_PATH>` — the register step is where paths get vendored
 into the project.
@@ -201,7 +204,7 @@ Before running, tell the user what the conversion will cover: the SQL and native
 > registered platforms") and go straight to Step 4.5. Do not invoke `scai code
 > convert` just to watch it emit an empty envelope.
 
-Otherwise, start from the base command. Launch it with `run_in_background=true`, or set the bash tool `timeout` to at least `900000` (15 minutes), then poll until the command finishes. The default 120 second timeout kills the process during the conversion engine's silent pause and a relaunch starts it over. Poll with `bash_output(bash_id=<id>, wait=true)` until `<status>completed</status>`, then read the `--json` envelope — the same wait as [add-code-units](../register-code-units/add-code-units/SKILL.md#if-the-import-times-out-or-runs-in-the-background). `--list-settings` can stay on the short timeout. The dbt fast-path command in Step 1.5 uses this same launch.
+Otherwise, start from the base command. Launch it with `run_in_background=true`, or set the bash tool `timeout` to at least `900000` (15 minutes), then poll until the command finishes. The default 120 second timeout kills the process during the conversion engine's silent pause and a relaunch starts it over. Poll with `bash_output(bash_id=<id>, wait=true)` until `<status>completed</status>`, then read the `--json` envelope — the same wait as [add-code-units](../register-code-units/add-code-units/SKILL.md#if-the-import-times-out-or-runs-in-the-background), which also says how to report progress on a long run: keep waiting however long it takes, and never ask whether to continue or offer to cancel unless the user asks to stop. `--list-settings` can stay on the short timeout. The dbt fast-path command in Step 1.5 uses this same launch.
 
 ```bash
 scai code convert <SETTINGS_FLAGS> --json
@@ -218,7 +221,7 @@ Only SQL Server's conversion settings define the bindable-format flags today; on
 | `--generate-source-bindable-format --generate-snowflake-bindable-format` | `source_language` is SqlServer and the project is a full migration (interactive and `subagent_mode`). Skip for a code-conversion-only project, on any other dialect, and on the `--dbt` path, where scai rejects them. A stored false is overwritten on a SqlServer full-migration convert. |
 | `--informatica-to-snowflake-scripting` | `SCRIPTING_MODE` was set in Step 2 (Informatica target is Snowflake Scripting) |
 | `--ssis-to-snowflake-scripting` | `SSIS_SCRIPTING_MODE` was set in Step 2 (SSIS target is Snowflake Scripting) |
-| `--consolidate-dbt-projects` | `CONSOLIDATE_DBT_PROJECTS` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt, or Informatica dbt) |
+| `--consolidate-dbt-projects` | `CONSOLIDATE_DBT_PROJECTS` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt, Informatica dbt, or DataStage) |
 | `--consolidate-as-single-dbt-project` | `CONSOLIDATE_AS_SINGLE_DBT_PROJECT` was set by `../dbt-consolidation/SKILL.md` (SSIS dbt only or Informatica dbt only, single-project choice) |
 | `--materialize-as-dynamic-table` | `MATERIALIZE_AS_DYNAMIC_TABLE` was set by `references/ssis-dynamic-tables.md` (SSIS dbt only) |
 | `--powerbi-repointing <PBIT_PATH>` | `PBIT_PATH` was set in Step 3 |
@@ -234,9 +237,8 @@ Skip this step unless Step 2 set `<AIFIRST_ETL_PATH>` — the Code Unit Registry
 one or more `kind: etl` rows with `extensions.sourcePlatform` set. Load
 `./etl-aifirst/MIGRATE.md` and follow it once per registered AI-First ETL unit,
 passing that unit's `id`, `extensions.sourcePlatform`, and `files.source.path` from
-the Step 2 `query_registry` response. It routes each platform (Talend, Alteryx,
-Informatica Cloud / IICS, DataStage, Apache Hop, Pentaho, Azure Data Factory, or another
-name the user typed) through the AI-First convert action instead of the native engine,
+the Step 2 `query_registry` response. It routes each platform (Apache Hop, Pentaho, or
+another name the user typed) through the AI-First convert action instead of the native engine,
 reports its exit code, and returns here when done. It does not touch the SQL
 conversion Step 4 just produced.
 
@@ -355,8 +357,8 @@ snowflake/
 │       ├── view/
 │       ├── procedure/
 │       └── function/
-└── _etl/                              # Converted ETL code — both native (SSIS / Informatica PowerCenter)
-                                       # and AI-First (Talend / Alteryx / IICS / DataStage / Hop / Pentaho / ADF /…)
+└── _etl/                              # Converted ETL code — both native (SSIS / Informatica PowerCenter / IBM DataStage)
+                                       # and AI-First (Apache Hop / Pentaho / any other platform)
                                        # land here once Step 4 and Step 4.5 finish, so downstream skills
                                        # find every converted package under one root
     └── <package_name>/
@@ -377,7 +379,7 @@ snowflake/
     └── conversion-reports.zip
 source/
 └── _etl_aifirst/                       # AI-First ETL inputs, one directory per platform, written by register
-    └── <platform>/                     # (Talend, Alteryx, IICS, DataStage, Hop, Pentaho, ADF, …)
+    └── <platform>/                     # (hop, pentaho, or the platform the user named)
 reports/
 └── AiFirstIssues/                     # Present only after Step 4.5 (AI-First "Something else" ETL path)
     └── <package_name>/

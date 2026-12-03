@@ -1,0 +1,63 @@
+"""Column and alias names the generated YTD family SQL uses."""
+
+from __future__ import annotations
+
+ANCHOR = "YTD_ANCHOR"
+
+
+VALUE = "YTD_ELIGIBLE_VALUE"
+
+
+SUPPORT = "YTD_ELIGIBLE_ROW"
+
+
+NON_NULL_SUPPORT = "YTD_NON_NULL_ROW"
+
+
+CELL_SUPPORT = "YTD_CELL_ROW"
+
+
+RAW_VALUE = "YTD_RAW_VALUE"
+
+
+SOURCE_SUPPORT = "YTD_SOURCE_MEMBER_ROW"
+
+
+CARRIER_KEY = "YTD_CARRIER_KEY"
+
+
+ROW_KEY = "YTD_ROW_KEY"
+
+
+FACT_ROW = "FACT"
+
+
+MEMBER_KEY = "YTD_MEMBER_KEY"
+
+
+MEMBER_CAPTION = "YTD_MEMBER_CAPTION"
+
+
+MEMBER_PREFIX = "MEMBER"
+
+
+# Real member keys start with 'MEMBER|', so the Unknown key cannot collide with any source key.
+UNKNOWN_KEY = "UNKNOWN"
+
+
+UNKNOWN_CAPTION = "Unknown"
+
+
+SLICER_ROW = "SLICER"
+
+
+DOMAIN_ROW = "DOMAIN"
+
+
+FACT_ROWS = "YTD_FACT_ROWS"
+
+
+PERIOD_END = "YTD_E"
+
+
+M2M_KEY = "YTD_M2M_K"

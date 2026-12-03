@@ -25,7 +25,9 @@ Read the files you were given. What counts as one unit is judgment — apply the
 
 - One FiveTran connector project (`connector.py` + `configuration.json`) is **one** unit, even when it syncs several tables. It deploys and fails as a whole.
 - One Airflow DAG file is one unit, even with many tasks.
-- One SSAS cube is one unit; its measure groups are not.
+- One SSAS Tabular model is one unit; its tables are not. An SSAS **Multidimensional** cube (`.dwproj`,
+  `.cube`/`.dim`/`.dsv`, `.xmla`, `.asdatabase`) is not an extra: it is converted through
+  `register-code-units/add-code-units/ssas.md`, so leave it out.
 - A directory of independent shell scripts is **one unit per script** — they run and break separately.
 
 When a file makes you unsure, prefer the coarser unit and note the ambiguity in `notes` (below) rather than inventing several fine-grained entries.

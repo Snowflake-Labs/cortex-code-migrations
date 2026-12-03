@@ -19,6 +19,7 @@
 Essential commands (always used):
     python track_status.py init <scan.json>
     python track_status.py update <session_status.json> <element_name> --status <status> [--reason <reason>]
+    python track_status.py batch-update <session_status.json> --updates-file <path>
     python track_status.py set-test-env <session_status.json> <database> <schema>
     python track_status.py init-roadmap <session_status.json> --phases-json '<json>'
     python track_status.py init-roadmap <session_status.json> --phases-file <path>
@@ -60,9 +61,11 @@ else:
     import fcntl
 
 from check_sync_leaks import check_file
+from dispositions import dbt_residual, entry_class, primary_class
 from path_resolver import (
     fix_log_path,
     phase_dir_candidates,
+    planning_dir,
     report_path,
     resolve_phase_dir,
     roadmap_path,
@@ -98,16 +101,18 @@ VALID_DBT_NODE_STATUSES = {"pending", "passing", "fixed", "failed", "skipped", "
 VALID_TRANSITIONS: dict[str, set[str]] = {
     "pending": {"in_progress", "fixed", "skipped", "needs-user", "failed", "no-fix-needed", "orch-tested", "proc-tested", "test-passed", "test-failed", "auto-fixed-needs-review", "return-to-convert", "residual"},
     "in_progress": {"fixed", "skipped", "needs-user", "failed", "no-fix-needed", "orch-tested", "proc-tested", "test-passed", "test-failed", "auto-fixed-needs-review", "return-to-convert", "residual"},
-    "orch-tested": {"fixed", "failed", "needs-user", "no-fix-needed", "test-passed", "test-failed", "auto-fixed-needs-review", "in_progress"},
-    "proc-tested": {"fixed", "failed", "needs-user", "no-fix-needed", "test-passed", "test-failed", "auto-fixed-needs-review", "in_progress"},
+    "orch-tested": {"fixed", "failed", "needs-user", "no-fix-needed", "test-passed", "test-failed", "auto-fixed-needs-review", "in_progress", "residual"},
+    "proc-tested": {"fixed", "failed", "needs-user", "no-fix-needed", "test-passed", "test-failed", "auto-fixed-needs-review", "in_progress", "residual"},
     "fixed": {"test-passed", "test-failed", "in_progress"},
     "test-passed": {"in_progress"},
-    "test-failed": {"in_progress", "fixed", "needs-user"},
-    "needs-user": {"in_progress", "fixed", "skipped", "auto-fixed-needs-review"},
-    "auto-fixed-needs-review": {"in_progress", "test-passed", "test-failed", "needs-user"},
+    "test-failed": {"in_progress", "fixed", "needs-user", "residual"},
+    "needs-user": {"in_progress", "fixed", "skipped", "auto-fixed-needs-review", "residual", "return-to-convert"},
+    "auto-fixed-needs-review": {"in_progress", "test-passed", "test-failed", "needs-user", "residual"},
     "failed": {"in_progress", "fixed"},
     "skipped": {"in_progress"},
     "no-fix-needed": {"test-passed", "in_progress"},
+    "residual": {"in_progress", "needs-user", "test-passed", "test-failed"},
+    "return-to-convert": {"in_progress"},
 }
 
 
@@ -195,8 +200,179 @@ def _file_hash(path: Path) -> str:
 # ---------------------------------------------------------------------------
 # init
 # ---------------------------------------------------------------------------
+# Stage-0 prepass gate (SNOW-4572888)
+# ---------------------------------------------------------------------------
 
-def cmd_init(scan_path: Path) -> None:
+def _prepass_receipt_path_for_scan(scan_path: Path) -> Path:
+    return scan_path.parent / "prepass_receipt.json"
+
+
+def _prepass_receipt_path_for_session(session: dict, status_path: Path) -> Path:
+    unit = session.get("migration_object_path")
+    if unit:
+        return planning_dir(unit) / "prepass_receipt.json"
+    # session under …/stabilization/tracking/session_status.json
+    return status_path.parent.parent / "planning" / "prepass_receipt.json"
+
+
+def require_prepass_receipt(
+    receipt_path: Path,
+    *,
+    allow_no_prepass: bool = False,
+    refuse_early_exit: bool = False,
+) -> dict | None:
+    """Require Stage-0 prepass_receipt.json before planning/execution commands.
+
+    Returns the loaded receipt, or None when --allow-no-prepass skipped the check.
+    """
+    if allow_no_prepass:
+        print(
+            "Warning: --allow-no-prepass set; skipping Stage-0 receipt gate "
+            f"(path={receipt_path})",
+            file=sys.stderr,
+        )
+        return None
+    if not receipt_path.is_file():
+        print(
+            "Error: Stage-0 prepass_receipt.json is required before this command.\n"
+            f"  Missing: {receipt_path}\n"
+            "  Run: uv run --project <etl-stabilization-skill-dir> "
+            "python <etl-stabilization-skill-dir>/scripts/stabilize_prepass.py <UNIT>\n"
+            "  Resume-only escape hatch: --allow-no-prepass",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    try:
+        receipt = load_json(receipt_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Error: cannot read prepass receipt '{receipt_path}': {exc}", file=sys.stderr)
+        sys.exit(1)
+    if refuse_early_exit and receipt.get("early_exit") is True:
+        print(
+            "Error: prepass receipt has early_exit=true — no ROADMAP/agent phases.\n"
+            "  Mark pending elements no-fix-needed and proceed to Final Validation / close.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return receipt
+
+
+def _pop_allow_no_prepass(argv: list[str]) -> bool:
+    if "--allow-no-prepass" in argv:
+        argv.remove("--allow-no-prepass")
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+
+def _apply_prepass_dispositions(elements: list[dict], receipt: dict | None) -> None:
+    """Seed element statuses from Stage-0 residual list (SNOW-4572885).
+
+    Cleared work becomes no-fix-needed; only residual markers stay pending.
+    Never overwrites terminal statuses other than pending.
+
+    Gate-only receipts (hard-gate satisfied, no Stage-0 disposition) omit the
+    ``residual`` key — leave statuses untouched so init behaves as before Wave-2
+    residual seeding. Real Stage-0 receipts always include ``residual`` (possibly
+    empty when everything was cleared).
+    """
+    if receipt is None:
+        return
+    if receipt.get("early_exit"):
+        for el in elements:
+            if el.get("status") == "pending":
+                el["status"] = "no-fix-needed"
+                el["prepass_disposition"] = "early_exit"
+        return
+    if "residual" not in receipt:
+        return
+
+    residual_entries = receipt.get("residual") or []
+    residual_files = {
+        str(e.get("file", "")).replace("\\", "/")
+        for e in residual_entries
+        if e.get("file")
+    }
+    residual_codes: set[str] = set()
+    for e in residual_entries:
+        for code in e.get("codes") or []:
+            residual_codes.add(code)
+
+    for el in elements:
+        if el.get("status") != "pending":
+            continue
+        el_codes = {
+            iss.get("code")
+            for iss in el.get("initial_issues") or []
+            if iss.get("code")
+        }
+        path = str(el.get("path") or "").replace("\\", "/")
+        stmt = str(el.get("statement") or el.get("name") or "")
+        matched_files: set[str] = set()
+        if path and path in residual_files:
+            matched_files.add(path)
+        else:
+            for rf in residual_files:
+                stem = Path(rf).stem
+                if stmt and (stmt in rf or stem == stmt or stem in stmt or stmt in stem):
+                    matched_files.add(rf)
+        overlap = el_codes & residual_codes
+        if matched_files or overlap:
+            el["status"] = "pending"
+            el["prepass_disposition"] = "residual"
+            if overlap:
+                el["residual_codes"] = sorted(overlap)
+            classes = {
+                entry_class(e)
+                for e in residual_entries
+                if str(e.get("file", "")).replace("\\", "/") in matched_files
+                or overlap & set(e.get("codes") or [])
+            }
+            if classes:
+                el["residual_class"] = primary_class(classes)
+                el["residual_classes"] = sorted(classes)
+        else:
+            el["status"] = "no-fix-needed"
+            el["prepass_disposition"] = "cleared_by_stage0"
+
+
+def _annotate_dbt_projects(dbt_projects: list[dict], receipt: dict, unit_path: Path) -> None:
+    """Record Stage-0 residual markers on each dbt project. Status is never changed.
+
+    A project can still need bootstrap work (profile, schema values) even with no
+    residual markers, so this only labels. A receipt written before ``dbt_residual``
+    existed is regrouped from its ``residual`` list, so an old receipt never makes
+    a project with markers look clean.
+    """
+
+    def project_rel(proj: dict) -> str:
+        try:
+            return Path(proj["path"]).resolve().relative_to(unit_path.resolve()).as_posix()
+        except (ValueError, OSError):
+            return str(proj["path"]).replace("\\", "/")
+
+    rels = {id(proj): project_rel(proj) for proj in dbt_projects}
+    by_project = receipt.get("dbt_residual")
+    if by_project is None:
+        by_project = dbt_residual(receipt.get("residual") or [], list(rels.values()))
+    for proj in dbt_projects:
+        info = by_project.get(rels[id(proj)])
+        if info:
+            proj["prepass_disposition"] = "residual"
+            proj["residual_markers"] = info["markers"]
+            proj["residual_files"] = info["files"]
+            proj["residual_codes"] = sorted(info["codes"])
+            proj["residual_class"] = primary_class(info["classes"])
+        else:
+            proj["prepass_disposition"] = "no_residual_markers"
+
+
+def cmd_init(scan_path: Path, *, allow_no_prepass: bool = False) -> None:
+    receipt = require_prepass_receipt(
+        _prepass_receipt_path_for_scan(scan_path),
+        allow_no_prepass=allow_no_prepass,
+    )
     scan = load_json(scan_path)
 
     elements: list[dict] = []
@@ -254,10 +430,18 @@ def cmd_init(scan_path: Path) -> None:
         })
         existing_names.add(mp_name)
 
+    _apply_prepass_dispositions(elements, receipt)
+
     dbt_projects = [
         {"name": p["name"], "path": p["path"], "status": "pending"}
         for p in scan.get("dbt_projects", [])
     ]
+    if receipt is not None and receipt.get("early_exit"):
+        for proj in dbt_projects:
+            proj["status"] = "no-fix-needed"
+            proj["prepass_disposition"] = "early_exit"
+    elif receipt is not None and "residual" in receipt:
+        _annotate_dbt_projects(dbt_projects, receipt, Path(scan["unit_path"]))
 
     orch_file = scan.get("orchestration_file")
     orch_hash = None
@@ -299,6 +483,33 @@ def cmd_init(scan_path: Path) -> None:
     print(f"  Elements: {len(elements)}")
     if mapping_proc_count:
         print(f"  Mapping procedures: {mapping_proc_count}")
+    if receipt is not None:
+        cleared = sum(1 for el in elements if el.get("prepass_disposition") == "cleared_by_stage0")
+        residual_n = sum(1 for el in elements if el.get("prepass_disposition") == "residual")
+        early = sum(1 for el in elements if el.get("prepass_disposition") == "early_exit")
+        print(
+            f"  Prepass seed: residual={residual_n} cleared={cleared}"
+            + (f" early_exit={early}" if early else "")
+        )
+        try:
+            from timing import write_timing
+
+            unit_path = Path(scan["unit_path"])
+            write_timing(
+                unit_path,
+                "planning-init",
+                wall_ms=0.0,
+                markers_in=int(receipt.get("markers_in") or 0),
+                markers_out=int(receipt.get("markers_out") or 0),
+                agent_count=0,
+                extra={
+                    "residual_elements": residual_n,
+                    "cleared_elements": cleared,
+                    "early_exit": bool(receipt.get("early_exit")),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 — telemetry must not fail init
+            print(f"  Warning: planning-init timing not written: {exc}", file=sys.stderr)
     print(f"  dbt projects: {len(dbt_projects)}")
 
 
@@ -358,6 +569,64 @@ def cmd_update(status_path: Path, element_name: str, status: str, reason: str | 
 
 
 # ---------------------------------------------------------------------------
+# batch-update  (performance-improvement-proposal)
+# ---------------------------------------------------------------------------
+
+def cmd_batch_update(status_path: Path, updates: list[dict]) -> None:
+    """Apply many element status updates under one lock / one STATE rewrite.
+
+    updates: list of {"name": str, "status": str, "reason": str | None}
+    """
+    if not updates:
+        print("No updates")
+        return
+
+    with _locked(status_path):
+        session = load_json(status_path)
+        by_name = {el["name"]: el for el in session["elements"]}
+        applied = 0
+        for item in updates:
+            element_name = item["name"]
+            status = item["status"]
+            reason = item.get("reason")
+            if status not in VALID_STATUSES:
+                print(f"Error: invalid status '{status}' for '{element_name}'", file=sys.stderr)
+                sys.exit(1)
+            found = by_name.get(element_name)
+            if found is None:
+                print(f"Error: element '{element_name}' not found", file=sys.stderr)
+                sys.exit(1)
+            current = found["status"]
+            allowed = VALID_TRANSITIONS.get(current)
+            if allowed and status not in allowed:
+                print(f"Warning: unusual transition '{current}' -> '{status}' for '{element_name}'", file=sys.stderr)
+            if status in ("return-to-convert", "residual") and reason is None:
+                print(f"Error: '{status}' status requires --reason", file=sys.stderr)
+                sys.exit(1)
+            if status == "needs-user" and reason is None:
+                print("Error: 'needs-user' status requires --reason documenting prior fix attempts", file=sys.stderr)
+                sys.exit(1)
+            if status == "skipped":
+                if reason is None:
+                    print("Error: 'skipped' status requires --reason. Valid: " + ", ".join(sorted(VALID_SKIP_REASONS)), file=sys.stderr)
+                    sys.exit(1)
+                if reason not in VALID_SKIP_REASONS:
+                    print(f"Error: invalid skip reason '{reason}'. Valid skip reasons: " + ", ".join(sorted(VALID_SKIP_REASONS)), file=sys.stderr)
+                    sys.exit(1)
+            found["status"] = status
+            if reason is not None:
+                found["reason"] = reason
+            elif "reason" in found and status not in ("skipped", "failed", "needs-user", "test-failed", "orch-tested", "return-to-convert", "residual"):
+                del found["reason"]
+            applied += 1
+        session["last_updated"] = now_iso()
+        save_json(status_path, session)
+        _refresh_state_md(session, status_path)
+    print(f"Batch-updated {applied} element(s)")
+
+
+
+# ---------------------------------------------------------------------------
 # set-test-env
 # ---------------------------------------------------------------------------
 
@@ -376,8 +645,18 @@ def cmd_set_test_env(status_path: Path, database: str, schema: str) -> None:
 # init-roadmap
 # ---------------------------------------------------------------------------
 
-def cmd_init_roadmap(status_path: Path, phases_json: str) -> None:
+def cmd_init_roadmap(
+    status_path: Path,
+    phases_json: str,
+    *,
+    allow_no_prepass: bool = False,
+) -> None:
     session = load_json(status_path)
+    require_prepass_receipt(
+        _prepass_receipt_path_for_session(session, status_path),
+        allow_no_prepass=allow_no_prepass,
+        refuse_early_exit=True,
+    )
     if "roadmap" in session:
         print("Error: roadmap already exists in session. Use complete-phase or add-decision to update.", file=sys.stderr)
         sys.exit(1)
@@ -993,8 +1272,18 @@ def cmd_complete_phase(status_path: Path, phase_num: int) -> None:
 # start-phase
 # ---------------------------------------------------------------------------
 
-def cmd_start_phase(status_path: Path, phase_num: int) -> None:
+def cmd_start_phase(
+    status_path: Path,
+    phase_num: int,
+    *,
+    allow_no_prepass: bool = False,
+) -> None:
     session = load_json(status_path)
+    require_prepass_receipt(
+        _prepass_receipt_path_for_session(session, status_path),
+        allow_no_prepass=allow_no_prepass,
+        refuse_early_exit=True,
+    )
     if "roadmap" not in session:
         print("Error: no roadmap in session. Run init-roadmap first.", file=sys.stderr)
         sys.exit(1)
@@ -1780,14 +2069,19 @@ def main() -> None:
     command = sys.argv[1]
 
     if command == "init":
-        if len(sys.argv) < 3:
-            print("Usage: python track_status.py init <scan.json>", file=sys.stderr)
+        args = sys.argv[2:]
+        allow_no_prepass = _pop_allow_no_prepass(args)
+        if len(args) < 1:
+            print(
+                "Usage: python track_status.py init <scan.json> [--allow-no-prepass]",
+                file=sys.stderr,
+            )
             sys.exit(1)
-        scan_path = Path(sys.argv[2])
+        scan_path = Path(args[0])
         if not scan_path.is_file():
             print(f"Error: '{scan_path}' not found", file=sys.stderr)
             sys.exit(1)
-        cmd_init(scan_path)
+        cmd_init(scan_path, allow_no_prepass=allow_no_prepass)
 
     elif command == "update":
         if len(sys.argv) < 4:
@@ -1819,6 +2113,37 @@ def main() -> None:
 
         cmd_update(status_path, element_name, status, reason)
 
+    elif command == "batch-update":
+        if len(sys.argv) < 3:
+            print("Usage: python track_status.py batch-update <session_status.json> --updates-file <path>", file=sys.stderr)
+            sys.exit(1)
+        status_path = Path(sys.argv[2])
+        if not status_path.is_file():
+            print(f"Error: '{status_path}' not found", file=sys.stderr)
+            sys.exit(1)
+        updates_file = None
+        i = 3
+        while i < len(sys.argv):
+            if sys.argv[i] == "--updates-file" and i + 1 < len(sys.argv):
+                updates_file = Path(sys.argv[i + 1])
+                i += 2
+            else:
+                print(f"Error: unexpected argument '{sys.argv[i]}'", file=sys.stderr)
+                sys.exit(1)
+        if updates_file is None or not updates_file.is_file():
+            print("Error: --updates-file is required and must exist", file=sys.stderr)
+            sys.exit(1)
+        payload = json.loads(updates_file.read_text(encoding="utf-8"))
+        if isinstance(payload, dict) and "updates" in payload:
+            updates = payload["updates"]
+        elif isinstance(payload, list):
+            updates = payload
+        else:
+            print("Error: updates file must be a list or {\"updates\": [...]}", file=sys.stderr)
+            sys.exit(1)
+        cmd_batch_update(status_path, updates)
+
+
     elif command == "set-test-env":
         if len(sys.argv) < 5:
             print("Usage: python track_status.py set-test-env <session_status.json> <database> <schema>", file=sys.stderr)
@@ -1830,36 +2155,42 @@ def main() -> None:
         cmd_set_test_env(status_path, sys.argv[3], sys.argv[4])
 
     elif command == "init-roadmap":
-        if len(sys.argv) < 3:
-            print("Usage: python track_status.py init-roadmap <session_status.json> --phases-json '<json>' | --phases-file <path>", file=sys.stderr)
+        args = sys.argv[2:]
+        allow_no_prepass = _pop_allow_no_prepass(args)
+        if len(args) < 1:
+            print(
+                "Usage: python track_status.py init-roadmap <session_status.json> "
+                "--phases-json '<json>' | --phases-file <path> [--allow-no-prepass]",
+                file=sys.stderr,
+            )
             sys.exit(1)
-        status_path = Path(sys.argv[2])
+        status_path = Path(args[0])
         if not status_path.is_file():
             print(f"Error: '{status_path}' not found", file=sys.stderr)
             sys.exit(1)
 
         phases_json = None
-        i = 3
-        while i < len(sys.argv):
-            if sys.argv[i] == "--phases-json" and i + 1 < len(sys.argv):
-                phases_json = sys.argv[i + 1]
+        i = 1
+        while i < len(args):
+            if args[i] == "--phases-json" and i + 1 < len(args):
+                phases_json = args[i + 1]
                 i += 2
-            elif sys.argv[i] == "--phases-file" and i + 1 < len(sys.argv):
-                phases_file = Path(sys.argv[i + 1])
+            elif args[i] == "--phases-file" and i + 1 < len(args):
+                phases_file = Path(args[i + 1])
                 if not phases_file.is_file():
                     print(f"Error: phases file '{phases_file}' not found", file=sys.stderr)
                     sys.exit(1)
                 phases_json = phases_file.read_text(encoding="utf-8").strip()
                 i += 2
             else:
-                print(f"Error: unexpected argument '{sys.argv[i]}'", file=sys.stderr)
+                print(f"Error: unexpected argument '{args[i]}'", file=sys.stderr)
                 sys.exit(1)
 
         if phases_json is None:
             print("Error: --phases-json or --phases-file is required", file=sys.stderr)
             sys.exit(1)
 
-        cmd_init_roadmap(status_path, phases_json)
+        cmd_init_roadmap(status_path, phases_json, allow_no_prepass=allow_no_prepass)
 
     elif command == "assign-phases":
         if len(sys.argv) < 3:
@@ -2002,15 +2333,21 @@ def main() -> None:
         cmd_update_state(status_path, current_phase, phase_status, next_action)
 
     elif command == "start-phase":
-        if len(sys.argv) < 4:
-            print("Usage: python track_status.py start-phase <session_status.json> <phase_num>", file=sys.stderr)
+        args = sys.argv[2:]
+        allow_no_prepass = _pop_allow_no_prepass(args)
+        if len(args) < 2:
+            print(
+                "Usage: python track_status.py start-phase <session_status.json> "
+                "<phase_num> [--allow-no-prepass]",
+                file=sys.stderr,
+            )
             sys.exit(1)
-        status_path = Path(sys.argv[2])
+        status_path = Path(args[0])
         if not status_path.is_file():
             print(f"Error: '{status_path}' not found", file=sys.stderr)
             sys.exit(1)
-        phase_num = parse_int(sys.argv[3], "phase_num")
-        cmd_start_phase(status_path, phase_num)
+        phase_num = parse_int(args[1], "phase_num")
+        cmd_start_phase(status_path, phase_num, allow_no_prepass=allow_no_prepass)
 
     elif command == "complete-phase":
         if len(sys.argv) < 4:

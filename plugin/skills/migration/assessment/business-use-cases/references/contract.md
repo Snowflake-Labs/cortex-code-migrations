@@ -248,12 +248,6 @@ it with the same narrative check as `business-use-cases.json`;
 [other-objects.md](other-objects.md) says how to write it. No CLI command reads
 it: `catalog_draft.py merge` folds it into `catalog-draft.json`.
 
-## `assessment-context-ai.md`
-
-The context pass writes `<project_dir>/artifacts/assessment/assessment-context-ai.md`,
-markdown for the two searches to read ([context-pass.md](context-pass.md)). No
-CLI command reads it, and it never changes a grade or a wave.
-
 ## `use-case-context.json`
 
 You write it: `<project_dir>/artifacts/assessment/waves/use-case-context.json`,

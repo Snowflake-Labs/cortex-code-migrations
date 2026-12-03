@@ -66,6 +66,8 @@ preflightKeepSchema: false
 
 **What it does:** each target identity or sequence-default column continues at the larger of the source's next value and `MAX(column) + 1`. On SQL Server the source value is `IDENT_CURRENT` plus one increment, so a source with gaps (`IDENT_CURRENT` 370, `MAX` 348) continues at 371. A SnowConvert `IDENTITY` column cannot change its `START` in place, so the table is recreated with the new `START`. While the target is still empty, before its first load, that copies nothing; after a load it copies the table, keeping rows, grants, constraints and foreign keys. A reload of the same source leaves it alone; an incremental run after the source moved recreates it again (a full copy), which is why incremental tables default off. Tables the orchestrator creates get a sequence default instead. Iceberg targets and preflight runs are skipped.
 
+**Off is reported:** `migrate_data` `check` (in `warnings`) and `run` (in `validation_warnings`) return an entry naming each native-target table it is off for (separately for incremental ones, which need it on for the last sync before cutover). Tell the user: a loaded table left off keeps its counter where it was created, so it needs a rerun with the key on, or its sequence or table recreated with `START = MAX(column) + 1`.
+
 **Opt out** with `continueIdentityColumns: false` on a table the recreate refuses: one a stream reads, or one with a data access policy (it would copy filtered rows). The recreate is a `CREATE OR REPLACE`, so an "Insufficient privileges" failure means the orchestrator's role does not own the target. Detail: `dmvf/data-migration-orchestrator/README.md` ("Identity columns and sequences").
 
 ```yaml
@@ -130,7 +132,7 @@ tables:
 | `target` | `TargetIdentifier` | Yes | Target table location in Snowflake |
 | `columnNamesToPartitionBy` | `String[]` | No | Ordered columns used to partition data during extraction. When omitted, the orchestrator extracts the table as a single unit if it fits in one partition, and otherwise infers a key at preprocessing; with no key to infer, a table that needs more than one partition fails. An explicit `[]` turns partitioning off (no inference, one unit whatever the size): never write it unless the user explicitly asks for a single partition — see [Never write `[]`](../SKILL.md#never-write-columnnamestopartitionby-). **Not used for Iceberg loading** (see Iceberg section below). |
 | `extraction` | `ExtractionStrategy` | No | How data is extracted from source |
-| `synchronization` | `SynchronizationStrategy` | No | Sync settings. On a Snowflake-managed Iceberg table the migration creates, `watermark` and `checksum` reuse the table on a later run. `full-replace` is rejected by the orchestrator. `scai data migrate create-workflow` rejects `watermark` and `checksum` for an Iceberg target and accepts `full-replace` (see the Iceberg section). |
+| `synchronization` | `SynchronizationStrategy` | No | Sync settings. On a Snowflake-managed Iceberg table the migration creates, `watermark` and `checksum` reuse the table on a later run. `full-replace` is rejected by the orchestrator. `scai data migrate create-workflow` accepts `none`, `watermark` and `checksum` for an Iceberg target and rejects `full-replace` (see the Iceberg section). |
 | `columnTypeMappings` | `ColumnTypeMapping[]` | No | Type conversions during migration |
 | `columnNameMappings` | `ColumnNameMapping[]` | No | Column renaming mappings (`sourceName` / `targetName`). Map here every column the target DDL renamed (e.g. a reserved name). |
 | `primaryKeyColumns` | `String[]` | No | Required for `watermark` sync with `trackModifications`; also used for incremental key tracking |
@@ -239,7 +241,7 @@ Configuration for Iceberg table targets. Required when `tableType` is `"iceberg"
 > (DMVF's own defaults do not count as approval). The orchestrator accepts the same `native` + `v3`
 > pair and rejects `native` with spec `v2` or with `externalEngineAccess`. The following keys must be
 > **absent**: `sourceDataStage`, `catalogTableName`, `catalogSync`, `externalEngineAccess`.
-> The orchestrator rejects `synchronization.strategy: full-replace` for an Iceberg target. `watermark` and `checksum` run on a Snowflake-managed table this migration creates (`catalog: SNOWFLAKE`, no `sourceDataStage`): a later run reuses the table after a previous run completed. The first `watermark` load uses `ADD_FILES_COPY`. A later run with `trackModifications` and a primary key merges. `resetPartitions: enabledWithDedup` is rejected. `scai data migrate create-workflow` still rejects `watermark` and `checksum` for an Iceberg target, and it still accepts `full-replace`. Do not set `watermark` or `checksum` on a workflow this command submits until that gate accepts them. A second `none` run fails when the Iceberg table already exists.
+> The orchestrator rejects `synchronization.strategy: full-replace` for an Iceberg target. `watermark` and `checksum` run on a Snowflake-managed table this migration creates (`catalog: SNOWFLAKE`, no `sourceDataStage`): a later run reuses the table after a previous run completed. The first `watermark` load uses `ADD_FILES_COPY`. A later run with `trackModifications` and a primary key merges. `resetPartitions: enabledWithDedup` is rejected. `scai data migrate create-workflow` accepts `none`, `watermark` and `checksum` for an Iceberg target (`IcebergOfficialProfile`) and rejects `full-replace`, as the orchestrator does. A second `none` run fails when the Iceberg table already exists.
 > Set these once on `defaultTableConfiguration.target.icebergConfig`; they are inherited by every table.
 >
 > **`migrate_data(mode="setup")` writes this block** when `target_table_type=iceberg`: `tableType: iceberg`
@@ -297,8 +299,9 @@ The `icebergConfig` at the table level is **merged** with `defaultTableConfigura
 
 | Property | Type | Required | Description |
 |----------|------|----------|-------------|
-| `strategy` | `"regular"` \| `"unload"` \| `"write_nos"` \| `"dbms_cloud"` \| `"cet_as"` \| `"export_data"` \| `"cloud_direct"` | Yes | `"regular"` is the default. `"unload"` is Redshift-only, `"write_nos"` Teradata-only, `"dbms_cloud"` Oracle-only, `"export_data"` BigQuery-only; `"cet_as"` is SQL Server and Azure Synapse; `"cloud_direct"` is every dialect except BigQuery. `"tpt"` is accepted as a legacy alias for `"regular"` (TPT is selected from the worker's `tpt_*` fields, not here). Per-dialect setup: [extraction-strategies-reference.md](./extraction-strategies-reference.md) and [`worker-config-reference.md`](../../../../data-infrastructure/references/worker-config-reference.md). |
-| `externalStage` | String | Every strategy except `regular` (and its `tpt` alias) | Snowflake external stage (e.g. `MY_DB.MY_SCHEMA.S3_STAGE`), exactly three identifier segments. Omitting it fails workflow parsing, not the run. |
+| `strategy` | `"regular"` \| `"unload"` \| `"write_nos"` \| `"dbms_cloud"` \| `"cet_as"` \| `"export_data"` \| `"cloud_direct"` \| `"prestaged"` | Yes | `"regular"` is the default. `"unload"` is Redshift-only, `"write_nos"` Teradata-only, `"dbms_cloud"` Oracle-only, `"export_data"` BigQuery-only; `"cet_as"` is SQL Server and Azure Synapse; `"cloud_direct"` is every dialect except BigQuery. `"prestaged"` (any dialect, native targets only) extracts nothing and loads Parquet files the user already put behind `externalStage`; see [Files the user already extracted](./extraction-strategies-reference.md#files-the-user-already-extracted-prestaged-any-dialect). `"tpt"` is accepted as a legacy alias for `"regular"` (TPT is selected from the worker's `tpt_*` fields, not here). Per-dialect setup: [extraction-strategies-reference.md](./extraction-strategies-reference.md) and [`worker-config-reference.md`](../../../../data-infrastructure/references/worker-config-reference.md). |
+| `externalStage` | String | Every strategy except `regular` (and its `tpt` alias) | Snowflake external stage (e.g. `MY_DB.MY_SCHEMA.S3_STAGE`), exactly three identifier segments. Omitting it fails workflow parsing, not the run. A leading `@` (`@MY_DB.MY_SCHEMA.S3_STAGE`) is accepted too. |
+| `path` | String | No; `prestaged` only | Prefix under `externalStage` that holds the table's files. Defaults to the source table name. No whitespace, quotes, backslashes or semicolons, and not the stage root. |
 
 ```yaml
 extraction:
@@ -311,6 +314,11 @@ extraction:
 extraction:
   strategy: dbms_cloud
   externalStage: MY_DB.MY_SCHEMA.S3_EXTERNAL_STAGE
+
+extraction:
+  strategy: prestaged
+  externalStage: "@LANDING_DB.RAW.S3_EXPORT_STAGE"
+  path: exports/orders/
 ```
 
 ## SynchronizationStrategy
