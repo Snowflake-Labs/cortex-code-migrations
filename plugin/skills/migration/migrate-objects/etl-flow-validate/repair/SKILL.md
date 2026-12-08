@@ -12,7 +12,7 @@ executor. It is not a router: do not load the live
 `migrate-etl/SKILL.md`, SQL-object `migrate-object/DIAGNOSE_FIX.md`,
 `rule-engine/apply/SKILL.md`, or any stabilization fixer.
 
-Never stamp or reset `fixCode`, `applyRules`, or live-flow `etlValidate`.
+Never stamp or reset `fixCode` or `applyRules`.
 When the machine dispatches this skill, follow the validate-only lifecycle in
 Step 6: reset failed `validateEtlValidate`, then complete
 `validateEtlRepair`. Those are the only task-status writes this skill owns.

@@ -26,7 +26,6 @@ SECTION_FILES = {
     "journey": "index.html",
     "discovery": "discovery.html",
     "business-use-cases": "business-use-cases.html",
-    "pending-objects": "pending-objects.html",
     "overview": "overview.html",
     "conversion-issues": "conversion-issues.html",
     "effort-estimates": "effort-estimates.html",

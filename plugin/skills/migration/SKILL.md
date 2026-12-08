@@ -1,6 +1,6 @@
 ---
 name: migration
-description: End-to-end database migration and data validation to Snowflake. Orchestrates migrations from source connection through conversion (including ETL jobs: SSIS, Informatica PowerCenter and IBM DataStage (Preview) natively, and Apache Hop, Pentaho and other ETL platforms through the AI-First approach, which is not native support), SAS to Snowflake (Preview: assess or convert .sas programs, load .sas7bdat), and project-based in-warehouse validation between Snowflake tables. Triggers: migrate, migration, migrate to snowflake, migrate ETL, migrate DataStage, migrate Apache Hop, migrate Hop, migrate Pentaho, migrate other ETL, convert ETL, SAS, convert SAS, migrate SAS, SAS to Snowflake, assess SAS, sas7bdat, Snowflake to Snowflake validation, validate Snowflake tables, compare Snowflake databases.
+description: End-to-end database migration and data validation to Snowflake. Orchestrates migrations from source connection through conversion (including ETL jobs: SSIS, Informatica PowerCenter and IBM DataStage (Preview) natively, and Apache Hop, Pentaho and other ETL platforms through the AI-First approach, which is not native support), SAS to Snowflake (Preview: assess or convert .sas programs, load .sas7bdat), and project-based in-warehouse validation between Snowflake tables. Hands off PostgreSQL to Snowflake Postgres (SPG) migrations to the Cortex Code snowflake-postgres skill; PostgreSQL as the source of a warehouse migration stays here. Triggers: migrate, migration, migrate to snowflake, migrate ETL, migrate DataStage, migrate Apache Hop, migrate Hop, migrate Pentaho, migrate other ETL, convert ETL, SAS, convert SAS, migrate SAS, SAS to Snowflake, assess SAS, sas7bdat, Snowflake to Snowflake validation, validate Snowflake tables, compare Snowflake databases, Postgres to Snowflake Postgres, migrate Postgres to SPG.
 license: Proprietary. See License-Skills for complete terms
 ---
 
@@ -11,7 +11,7 @@ Tell the user:
 >
 > Snowflake AIM for Data Warehouses is now available as an application with better user experience. We recommend using the application for your migration project: [docs.snowflake.com/en/migrations/aim-for-datawarehouses/quick-start](https://docs.snowflake.com/en/migrations/aim-for-datawarehouses/quick-start)
 
-On the first message of a session, the plugin injects whether a migration project exists in this directory. If the user's message already states a **specific** task (convert SAS, assess a portfolio, load `.sas7bdat`, convert ETL, work the wave unattended, …), go to **Skill Match** — do **not** skip ahead to Step 1 `configure`. Continue / resume / "start a new migration" still go to Step 1. If the message does not say what they want, begin with Step 0. Either way, do **not** call `migration_status` — `configure` returns the status.
+On the first message of a session, the plugin injects whether a migration project exists in this directory. If the user's message already states a **specific** task (convert SAS, assess a portfolio, load `.sas7bdat`, convert ETL, work the wave unattended, migrate Postgres to Snowflake Postgres, …), go to **Skill Match** — do **not** skip ahead to Step 1 `configure`. Continue / resume / "start a new migration" still go to Step 1. If the message does not say what they want, begin with Step 0. Either way, do **not** call `migration_status` — `configure` returns the status.
 
 ## Working with the MCP state machine
 
@@ -116,6 +116,8 @@ Each sub-skill handles its own internal routing based on the full `routing` obje
 These answer common questions about project state without loading a sub-skill:
 
 - **"What is the current state?"** — Call `migration_status(mode="summary")`, construct the narrative summary (as in Step 1), and present the progress checklist.
+- **"Show me what I can claim"** / **"pick up objects to work on"** / **"claim an object"** — Load `./migrate-objects/SKILL.md` and follow its claim flow (`next_objects` picker, then `transition_status(status="begin")`). Do not run the claim from here.
+
 - **"What should I work on next?"** — Call `migration_status(mode="my_objects_summary")` to get per-`(task, object_type)` counts plus `errored_count` and `done_count`. Present the list and **ask the user what they want to work on — do not pick for them**. A group with `writesSource` is blocked: it would delete rows in the live source database it names, and nothing can allow that. Never recommend it, list it first or call it a copy; offer rebinding it to an empty database or testbed test data instead. When the user picks a group, drill down with `migration_status(mode="my_objects_details", group=<id>)`.
 
 - **"Can I change conversion settings?"** / **"I picked defaults but need a conversion flag"** — Load `./convert/SKILL.md` → "Changing Conversion Settings Later". The same project keeps working: no new project or re-import.
@@ -137,6 +139,7 @@ Match the user's request to the most relevant skill and load it.
 - If the request is ambiguous between siblings, ask one clarifying question.
 - If no skill matches, fall back to the section below.
 - **SAS (Preview, parallel track) — first, before Prescribed Path or `configure`:** convert / translate / migrate SAS **programs** (`.sas`), assess a SAS portfolio, load `.sas7bdat`, or "SAS conversion skill" → load `./sas/SKILL.md` now (the router picks the child). Do **not** call `configure`. Do **not** follow Prescribed Path. Do **not** say there is no SAS skill: it lives at `./sas/convert-sas-to-snowflake/SKILL.md`. This track is not SnowConvert and has no AIM registry.
+- **PostgreSQL → Snowflake Postgres (parallel track, not AIM) — before Prescribed Path or `configure`:** the user wants to migrate, replicate, assess or cut over a PostgreSQL database **to Snowflake Postgres** (SPG: a managed Postgres instance, `CREATE POSTGRES INSTANCE`, `pg_dump` / logical replication), or to manage an existing Snowflake Postgres instance → hand off to Cortex Code's bundled `snowflake-postgres` skill now: invoke it with the skill tool, and it routes to its `migrate` child (or `manage` for instances). Do **not** call `configure`. Do **not** follow Prescribed Path. Do **not** use `scai` or any AIM tool. Do **not** copy or re-implement its steps from memory. Tell the user once that this is a separate flow from the AIM warehouse migration: it has no AIM project, registry or waves. If the skill tool has no `snowflake-postgres` skill, say so and stop; do not improvise a Postgres migration. **Not** this track: PostgreSQL as the *source* of a migration into Snowflake **tables** (warehouse, views, procedures, dbt) — that stays the normal AIM flow (`./connection/postgresql-connection/SKILL.md`). When "Postgres" is the only word and the target is unstated, ask one question: "Do you want to migrate into Snowflake tables (AIM), or to a Snowflake Postgres instance?"
 - **Unattended / autonomous wave — before Prescribed Path or the interactive migrate-objects loop:** "work the whole wave", "unattended", "auto-pilot", "just migrate everything", "run objects in parallel" → load `./migrate-objects/autonomous/SKILL.md` **now**. That skill finishes leftover setup itself and only then latches `subagent_mode=true`. Do **not** load `./migrate-objects/SKILL.md`. Do **not** run assessment, data-infrastructure, or deploy in this conversation. Do **not** wait until setup "looks done". If `configure` reports `autonomous_available: false`, say autonomous is not available here and only then use the interactive loop.
 
 **ETL routing (do not shortcut):** any request to convert or migrate ETL jobs — SSIS,
@@ -179,6 +182,9 @@ those ETL jobs as `customKind` cookbooks.
   - **register-sas-source-units** — populate the Code Unit Registry from `.sas` source files so `scai test` can see them → `./sas/register-sas-source-units/SKILL.md`
   - **register-sas-converted-units** — attach converted `.sql` to the CUR so `scai test` can validate the SAS conversion → `./sas/register-sas-converted-units/SKILL.md`
 
+### PostgreSQL → Snowflake Postgres (parallel track, not AIM)
+- **snowflake-postgres** (Cortex Code bundled skill, not part of this plugin) — migrate a PostgreSQL database to Snowflake Postgres (`migrate` child) or manage Snowflake Postgres instances (`manage` child). Invoke it by name; there is no file under this plugin to load. Triggers: "migrate Postgres to Snowflake Postgres", "Postgres to SPG", "pg_dump to Snowflake Postgres", "move my RDS / Aurora / Cloud SQL Postgres to Snowflake Postgres". Not for Postgres as the source of an AIM warehouse migration.
+
 ### Setup & onboarding
 - **setup** — full setup, steps 1–5: connect, init, register, convert, assess → `./setup/SKILL.md`
   - **midway-entry** — existing project with source + pre-converted Snowflake SQL (SQL Server / Redshift only) → `./setup/midway-entry.md`
@@ -205,7 +211,7 @@ those ETL jobs as `customKind` cookbooks.
   - **powerbi-repointing** — collect `.pbit` folder path and `--powerbi-repointing` flag for Power BI repointing → `./powerbi-repointing/SKILL.md`
   - **tableau-repointing** — collect `.twb`/`.tds` folder path and `--tableauRepointing` flag for Tableau repointing. Triggers: tableau, tableau migration, tableau repointing, migrate tableau, repoint tableau → `./tableau-repointing/SKILL.md`
   - **dbt-consolidation** — before SSIS, Informatica or IBM DataStage dbt conversion, ask one question about consolidating projects and models by package/folder/DataStage project, consolidating SSIS or Informatica into one dbt project, or retaining the per-Data-Flow/per-mapping/per-parallel-job layout; use `--consolidate-dbt-projects`, or `--consolidate-as-single-dbt-project` when SSIS-only or Informatica-only chose the single-project layout → `./dbt-consolidation/SKILL.md`
-- **assessment** — analyze workloads: waves, object exclusion, dynamic SQL, ETL → `./assessment/SKILL.md`
+- **assessment** — analyze workloads: business use cases (and questions about one: "tell me more about the business use case X"), waves, object exclusion, dynamic SQL, ETL → `./assessment/SKILL.md`
 
 ### Migration & validation
 - **migrate-objects** — deploy tables, views, functions, procedures wave-by-wave → `./migrate-objects/SKILL.md`

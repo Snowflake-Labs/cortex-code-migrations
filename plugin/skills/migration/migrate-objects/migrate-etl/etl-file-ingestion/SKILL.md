@@ -192,7 +192,7 @@ Tell the user:
 
 Then return to [../SKILL.md](../SKILL.md) Step 4, at the point that skill offered this one:
 
-- **Entered from that offer** — hand control back to Step 4 and let it make its own `transition_status(task="deploy")` call, so `deploy` advances once and the unit reaches `etlSeed`.
-- **Entered later by skill-match** — the machine already sits at `etlSeed`, `etlValidate`, or done. Stamp nothing; the unit keeps its position.
+- **Entered from that offer** — hand control back to Step 4 and let it make its own `transition_status(task="deploy")` call, so `deploy` advances once and the unit ends.
+- **Entered later by skill-match** — the unit is already done. Stamp nothing; the unit keeps its position.
 
 Activation stays where it was in either case: the `deploy` tool with `snowflake_task_activate = true`, only when the user asks.

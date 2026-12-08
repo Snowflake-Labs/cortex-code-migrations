@@ -10,8 +10,8 @@ concurrency-safe BY CONSTRUCTION:
     filename with the same bytes -- the race is benign;
   * two agents that found DIFFERENT issues write different filenames -- they cannot
     collide;
-  * a type file is created with O_CREAT|O_EXCL, so "create if absent" is one atomic
-    syscall rather than a check followed by a write. The loser of a race does not
+  * a type file is created by hard-linking a complete temp file into place, so "create
+    if absent" is one atomic syscall rather than a check followed by a write. The loser of a race does not
     overwrite; it records a divergence if the content differed and otherwise does
     nothing.
 
@@ -392,9 +392,16 @@ class Inventory:
         path = self.types_dir / f"{record['id']}.json"
         payload = json.dumps(record, indent=2, sort_keys=True) + "\n"
         self.types_dir.mkdir(parents=True, exist_ok=True)
+        # Write the whole record to a private temp file, then hard-link it into place.
+        # os.link fails with FileExistsError when the name exists, so "create if absent"
+        # stays one atomic step, and the file appears with its full content. An O_EXCL
+        # create followed by a write left an empty file that a racing reader could see.
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+        tmp.write_text(payload, encoding="utf-8")
         try:
-            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            os.link(tmp, path)
         except FileExistsError:
+            tmp.unlink(missing_ok=True)
             # APPEND-ONLY. Somebody else got there first. Never overwrite: the existing
             # record may already be cited by an emitted artifact.
             existing = json.loads(path.read_text(encoding="utf-8"))
@@ -408,8 +415,7 @@ class Inventory:
                     f"kept={existing.get('mint', {}).get('by')} "
                     f"discarded={record.get('mint', {}).get('by')}")
             return False
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
+        tmp.unlink(missing_ok=True)
         return True
 
     def _log_mint(self, action: str, cid: str, by: str, cls: dict,

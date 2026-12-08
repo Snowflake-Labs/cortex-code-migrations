@@ -32,7 +32,11 @@ naming both agents.
 
 ### `advance`
 
-- `outcome` is `completed` or `failed`. On `failed`, `error` is the class:
+- `outcome` is `completed`, `failed` or `excluded`. `excluded` takes a `reason` and
+  is accepted only for a task with an `on:"excluded"` edge (`validateEtlSeed`): it
+  stamps `extensions.taskExclusions.<task>` for the matched objects and the walk
+  follows that edge. A walker, which has no `transition_status`, does the same with
+  `walk(action="done", task=…, outcome="excluded", reason=…)`. On `failed`, `error` is the class:
   `sql` routes into the fix loop; `infra` is a transient environment failure,
   retried with `reset`. The vocabulary is in
   [../../extensibility/TASKS.md](../../extensibility/TASKS.md#outcome-vocabulary).
@@ -68,7 +72,7 @@ The authoritative contract is the `answerWith` field of
 | `skip_data` | Answers only a `migrateData` escalation. The table stays in scope with its structure deployed but no rows copied: `extensions.taskExclusions` excludes its `migrateData` and `validateData`, the walk continues, and each dependent gate follows its declared `onDependencyExcluded`. |
 | `needs_repair` | Leaves the object parked. It drops out of the open queue but still reads `needsHuman`, so it is never re-offered as work. A person's later answer at that task still settles the park (a hail_mary's does not). |
 | `mark_done` | Accepts a failed `validateData`, `validateView` or `runTests` as it is: the walk reads it as accepted, never passed, and moves on. A newer run or escalation on the task undoes it. Refused on any other task, and for an agent in the AIM app, where the user gives it on the escalation card. It settles a `needs_repair` park only where the task reads failed or completed; objects whose task has not run are listed under `notDone` and stay parked. |
-| `unvalidated` | At `captureBaseline`/`runTests`, `validateView`, or `etlValidate`/`validateEtlValidate` only, with `reason`, and never from a hail_mary: nothing about the object can be tested (no observable output, a view no tool can compare or the test data never reaches, an ETL unit with no comparison pair). Those tasks read passed over, so `finish` needs no force; it counts as `unvalidated`, never tested or validated. |
+| `unvalidated` | At `captureBaseline`/`runTests`, `validateView`, or `validateEtlValidate` only, with `reason`, and never from a hail_mary: nothing about the object can be tested (no observable output, a view no tool can compare or the test data never reaches, an ETL unit with no comparison pair). Those tasks read passed over, so `finish` needs no force; it counts as `unvalidated`, never tested or validated. |
 
 Who may answer: an interactive session directly. Under `subagent_mode`, the
 autonomous parent may relay an explicit user reply from its own conversation,

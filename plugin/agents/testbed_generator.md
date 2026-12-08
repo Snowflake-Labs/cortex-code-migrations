@@ -19,6 +19,9 @@ then follow incremental.md.
 - `mine` and `enrich` hold this table for the call only; other tables run alongside.
   `table pipeline busy` means another call holds this table, or the testbed's locks
   stayed busy for the whole call → return `busy`; never poll or `release`.
+- `next: "busy"` with `waiting_on` means this table needs an FK parent that has not
+  converted yet; the server already put it in the table's `dependsOn` → return `busy`
+  with the reply's `wait` as `reason`. Never enrich around it or escalate it.
 
 Return one JSON object and no prose:
 

@@ -53,6 +53,10 @@ call; retry the phase.
    `fragments/`; the reply lists them as `kept_fragments` and the next enrich
    re-checks them. Keep them unless enrich rejects them.
    If the message still says `table pipeline busy`, retry.
+   If generate or validate says the table `has not been mined`, or validate
+   fails `TBD0002` / `TBD0017` (class `input_config`), the table was never
+   mined: run this step, then continue. Setup runs `testbed(phase="bootstrap")`
+   once per project; do not stop on these codes.
 2. Read the fresh scoped unsolved view. Do not reopen a constraint that is not listed.
    Call `testbed(phase="validate", objectId=<id>)` and read
    `<object-artifacts>/testbed/readiness-view.json`. Skip enrich only when
@@ -90,7 +94,14 @@ call; retry the phase.
    resumed run may write zero because the exact table CSV is already frozen.
    That zero is a success, and the view's `kept_tables` names the table whose
    existing CSV was kept unchanged; report it rather than treating zero as a
-   failure. Deleting that CSV is what makes the next generate rewrite it.
+   failure. A CSV is kept only while this table's accepted enrichment is what
+   it was generated from: after an accepted fragment changes it, the generate
+   rewrites the CSV under the manifest seed and the view's `regenerated_tables`
+   names it with `enrichment_changed`. A warning that another table's
+   foreign-key values may no longer match names a child loaded from the old
+   CSV; report it, and leave that table to its own walker, whose next generate
+   rewrites it (`fk_parent_regenerated`). Deleting the CSV
+   also makes the next generate rewrite it.
    A view with `"source": "wave"` is from the wave's first mine and counts only
    this table. More than one newly written table is an ownership violation:
    escalate rather than loading another walker's data.

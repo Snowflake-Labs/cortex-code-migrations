@@ -15,7 +15,7 @@ end-to-end path is fully defined in `SKILL.md`.
 
 | Intent | Skill or source |
 |---|---|
-| Business use cases, migration waves, a wave for an app, process, report or object | `business-use-cases/SKILL.md` |
+| Business use cases, migration waves, a wave for an app, process, report or object, questions about a use case found | `business-use-cases/SKILL.md` |
 | Size-based waves with a different size, prioritization patterns or mixed types | `waves-generator/SKILL.md` |
 | Temporary/staging/deprecated exclusions | `object_exclusion_detection/SKILL.md` |
 | Migration effort/hours | `effort-estimate/SKILL.md` |

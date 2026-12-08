@@ -134,6 +134,7 @@ Handle skips at their cause:
 | `UnknownFormat` / `PendingFormat` / `MixedFormat` | Finish conversion and deployment for routable parts. |
 | `NoArtifactsPath` | Correct the unit's conversion/deployment registration. |
 | `UnsupportedPlatform` | Configure the project `external_command` opt-in or treat the unit as out of scope. |
+| `NoExecutableEntryPoint` / `NoEligibleParts` (reason codes `no_executable_entry_point` / `no_eligible_parts`), on an Informatica mapping | A mapping runs only inside its workflow, and the workflow unit is seeded and validated, so the mapping is validated through its workflow. Finish it as excluded and name the covering workflow in the reason. A walker (no `transition_status`): `walk(action="done", task="validateEtlSeed", outcome="excluded", reason="validated through <workflow id>")`. The Main: `transition_status(status='advance', task='validateEtlSeed', outcome='excluded', reason='validated through <workflow id>', where="id = '{ETL_ID}'")`. Without a covering workflow, treat `NoEligibleParts` as unfinished conversion or deployment. |
 
 ## Step 2: Review comparison settings
 

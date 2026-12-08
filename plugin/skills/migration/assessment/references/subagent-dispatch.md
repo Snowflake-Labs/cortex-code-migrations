@@ -15,11 +15,12 @@ time a wait returns: the analyses that finished, or what is still running (see
 SKILL.md Step 5).
 
 When `data_lineage.dispatch` is true and `staged_pbits` is non-empty, Power BI
-enrichment is a Task first; then the CLI fan-out; then remaining LLM children;
-then business use cases last. When `staged_pbits` is empty, skip that Task:
+enrichment is a Task first; then the CLI fan-out; then conversion issues (a
+Task) beside the size-based `scai assessment waves`; then business use cases
+last. When `staged_pbits` is empty, skip that Task:
 the parent runs `scai assessment data-lineage` in the CLI fan-out. Business
-use cases are three agents and a merge the parent runs (§ Business use cases,
-after the fan-out).
+use cases are one agent the parent dispatches (§ Business use cases, after the
+fan-out).
 
 ## Contents
 
@@ -54,8 +55,8 @@ after the fan-out).
 }
 ```
 
-Data Lineage adds `manifest`; the lineage search adds `wave_plan` (null),
-`catalog`, `context` and `top_use_cases`.
+Data Lineage adds `manifest`; business use cases add `workload`, `use_cases`,
+`candidates` and `health`.
 After a Task dispatch, call
 `hub(mode="wait", confirm=true, cursor=<last>)`. Do not end the parent turn.
 The parent reports each analysis as it finishes (see SKILL.md Step 5).
@@ -208,6 +209,22 @@ Read conversion-issues.json again. Return ok only when every summary row has
 problem_description non-empty, or when there are zero pairs. Do not return ok after
 the first command. ASM0045 is error, not skipped. Do not upload the ZIP.
 ```
+
+**Beside size-based waves.** Once the CLI fan-out has exited, dispatch this Task
+and run `scai assessment waves` from `project_dir`, with no options, in the same
+tool-use message. Start the Task first, run the shell, then call
+`hub(mode="wait", confirm=true, cursor=<last>)` until the Task returns.
+Conversion issues reads `Issues`, `Parts` and file paths and writes only
+`artifacts/assessment/conversion-issues*`. `waves` writes only `planning.wave`
+and `planning.waveRank`. The registry takes concurrent readers and writers, so
+the two do not wait on each other.
+
+- `waves` writes `planning.wave` and `planning.waveRank` on every deployable
+  object, in category packs of about 100–200 objects. When it fails, add its
+  error to the Business use cases row and continue. It does not stop the Task.
+- When conversion issues fails, its row is `error`. It does not stop `waves`.
+- When `assessment_conversion_issues` is not `yes`, run `waves` alone.
+- Business use cases start only after both have returned.
 
 ### SSIS
 
@@ -462,35 +479,17 @@ were safely omitted are successful output and must remain in the summary.
 
 ### Business use cases, after the fan-out
 
-The last part of the assessment, after the CLI fan-out and every LLM child
-has returned. It
-reads the exclusion findings and Power BI dependencies the earlier steps wrote.
-`waves plan` writes `wave-plan.json` for the dashboard and does not write
-`planning.wave` or `planning.waveRank`; size-based waves do. It is two
-commands, two agents and a merge:
+The last part of the assessment, after the CLI fan-out, and after conversion issues and the size-based
+`scai assessment waves` have returned. It reads the exclusion findings and Power BI dependencies the
+earlier steps wrote. One agent:
 
-1. **Size-based waves**: the parent runs `scai assessment waves` from
-   `project_dir`, with no options. It writes `planning.wave` and
-   `planning.waveRank` on every deployable object, in category packs of about
-   100–200 objects. When it fails, add its error to the Business use cases
-   row and continue.
-2. **Anchors**: the parent runs `scai assessment waves anchors --json` from
-   `project_dir`, once. Both searches read the `anchors.json` it writes. When
-   it fails, fail the Business use cases row with its error.
-3. **Lineage search** and **other-objects search**, together in one message.
-   Wait for both.
-4. **Merge, build and plan**: the parent runs it, below, and turns the result
-   into the Business use cases row.
-
-Only the lineage search runs `waves catalog` and `waves use-cases`; the
-other-objects search writes its own draft and runs no waves command that writes
-a file.
-
-Lineage search:
+**Use case discovery**: one Task, below. It runs `scai assessment use-cases discover`, reviews the
+candidates the way a migration engineer would, writes `review.json` and returns the use cases it named.
+The parent runs no `waves` command for use cases: not `anchors`, `catalog`, `use-cases` or `plan`.
 
 ```text
 Read and follow plugin/skills/migration/assessment/business-use-cases/SKILL.md
-in assessment mode, as the lineage search.
+in assessment mode.
 You are a non-interactive sub-agent. Do not ask questions.
 Context:
 - project_dir: <abs_path>
@@ -501,87 +500,21 @@ Context:
     agent_jobs: {mode: have_files | skip | later, paths: [...]}  # SSIS in scope
     usage: {mode: have_files | skip | later, paths: [...]}
 Call configure(project_dir); if it cannot be called, return error and stop.
-Do not run scai assessment waves anchors: the parent did, and the
-other-objects search is reading anchors.json. Follow
-business-use-cases/references/context-review.md for every provided context
-path, see where the data goes with business-use-cases/scripts/catalog_draft.py
-lineage, read the landing objects with catalog_draft.py landing and groups and
-their flows with scai assessment waves query flow, and read their sources. Then
-write artifacts/assessment/waves/catalog-draft.json grouping landing objects by
-outcome, never by folder (anchor ids or groups, never members), and work down
-catalog_draft.py unplaced. Run
-scai assessment waves catalog and fix every ASM0055 problem, then check
-business-use-cases.json with business-use-cases/scripts/compose_use_cases.py
-check, both scripts run through uv run --project <assessment_skill_dir>. Run
-scai assessment waves use-cases and fix every ASM0050 problem it lists, at most
-three rounds. Do not run scai assessment waves plan: the parent plans after the
-merge. Never invent a code unit id. Never ask for a wave size, prioritization
-patterns or an ordering.
-After scai assessment waves catalog, write
-artifacts/assessment/waves/use-case-context.json per the contract, listing every
-input that applies as reviewed, unusable or notProvided, even when no context was
-sent. Context never changes a grade, and no command, password, connection string
-or host name is copied from it. Return the skill's JSON: use-cases.json as
-output_json, wave_plan null, catalog copied from use-case-catalog.json, context
-listing the kinds by status, and at most three top_use_cases copied from
-use-cases.json. Return error, not ok, when the catalog holds no use case or a
-step was skipped.
+Run scai assessment use-cases discover from project_dir, read the workload and
+health blocks, look through the candidates with scai assessment use-cases list,
+read the source of what you review with scai assessment api (see
+cur-api/SKILL.md), and write artifacts/assessment/use-cases/review.json. Run
+scai assessment use-cases check and fix every problem it lists, at most three
+rounds. Never edit candidates.json or the
+registry. Never invent a code unit id. No command, password,
+connection string or host name is copied from a context file. Return the
+skill's JSON.
 ```
 
-Other-objects search:
-
-```text
-Read and follow plugin/skills/migration/assessment/business-use-cases/references/other-objects.md.
-You are a non-interactive sub-agent. Do not ask questions.
-Context:
-- project_dir: <abs_path>
-- assessment_skill_dir: <abs_path to the directory the assessment SKILL.md lives in>
-Call configure(project_dir); if it cannot be called, return error and stop.
-Page the groups no exit or report backs with
-business-use-cases/scripts/catalog_draft.py unevidenced (uv run --project
-<assessment_skill_dir>), read their code with catalog_draft.py landing,
-scai assessment waves query flow and their sources, and deduce what they do.
-Write artifacts/assessment/waves/other-objects-draft.json: every use case with
-origin aiAnalysis and missingEvidence, ids and group keys copied from
-anchors.json. Run catalog_draft.py check-ai and fix every problem, at most
-three rounds. Never write catalog-draft.json or any CLI artifact, and never run
-waves catalog, waves use-cases or waves plan. Return the reference's JSON.
-```
-
-Merge, build and plan, run by the parent from `project_dir` once both searches
-have returned:
-
-1. When the lineage search returned `error`, skip
-   the merge and fail the Business use cases row with its error. When the
-   other-objects search returned `error` or wrote no draft, skip steps 2 and 3
-   and plan the lineage catalog as it is; say so in the row.
-2. Merge:
-
-   ```bash
-   uv run --project "<assessment_skill_dir>" python \
-     "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" merge
-   ```
-
-   It keeps every lineage use case, takes from each AI analysis use case only
-   the landing objects no other use case holds, and drops one left empty or
-   repeating an id or a name. Keep its JSON (`aiAnalysis`, `trimmed`,
-   `dropped`) for the row.
-3. Build and check: `scai assessment waves catalog --json`, then
-   `compose_use_cases.py check` (uv run as above). When either lists problems
-   on `aiAnalysis` use cases only, send the other-objects search once more with
-   those problems and the instruction to fix `other-objects-draft.json` and
-   run `check-ai`, then repeat steps 2 and 3. Problems that remain on
-   `aiAnalysis` use cases after that: remove those entries from
-   `other-objects-draft.json` and repeat steps 2 and 3 once. Never rewrite a
-   narrative yourself, and never touch a lineage use case.
-4. Rate and plan: `scai assessment waves use-cases --json`, then, when a use
-   case is deployable, `scai assessment waves plan --json`.
-5. Build the Business use cases row from the files, never from the children's
-   text: `output_json` is `use-cases.json`, `wave_plan` is `wave-plan.json`,
-   `catalog` is copied from `use-case-catalog.json` (with `ai_analysis` from
-   `summary.aiAnalysis`), `context` from the lineage search's return, and at
-   most three `top_use_cases` from `use-cases.json` and `wave-plan.json`. Add
-   `merge` with the merge JSON from step 2.
+When the child returns `error`, fail the Business use cases row with its error. Build the row from the child's
+return and the files, never from its text: `output_json` is `review.json`, `use_cases` and `candidates` are
+copied from `review.json` and `candidates.json`. The report and the dashboard read the same two files; the
+parent presents the use cases itself (SKILL.md Step 8) and does not claim a wave plan for them.
 
 ### 6.8 Common rules for every dispatch
 
@@ -603,10 +536,12 @@ have returned:
    before the parent runs `scai assessment waves`.
 5. **JSON return only** — free-form text in the report is harder to consume
    reliably.
-6. **Business use cases last.** After the CLI fan-out and every other LLM
-   child has returned, run `scai assessment waves`, then
-   `scai assessment waves anchors`; then dispatch both searches together; then
-   merge and plan yourself. Nothing else runs beside them.
+6. **Conversion issues beside size-based waves.** After the CLI fan-out, send
+   the conversion-issues Task and `scai assessment waves` in one tool-use
+   message. Neither reads what the other writes.
+7. **Business use cases last.** After the CLI fan-out, every other LLM child
+   and `scai assessment waves` have returned, dispatch the one
+   business-use-cases Task. Nothing else runs beside it.
 
 After a Task dispatch, call `hub(mode="wait", confirm=true, cursor=<last>)`.
 Do not call `agent_output(wait=true)`, and do not end the turn.

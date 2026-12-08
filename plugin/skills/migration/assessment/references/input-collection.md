@@ -20,7 +20,8 @@ collected that intent and staged the files.
 
 Inspect `<project_dir>/source/BI/PowerBI` first:
 
-- Existing `.pbit`: inventory it with the helper below.
+- Existing `.pbit`: inventory it with the helper below, and record `bi` as 5.1
+  describes.
 - None: continue with registry-only Data Lineage.
 - Any `.pbix`: explain in the final input summary that `.pbix` is unsupported
   and was not staged. Never copy or stage `.pbix`.
@@ -97,6 +98,19 @@ Never copy, rename or move it under the project, and do not read it here: the
 business use cases agent reads it in place. Do not repeat these questions
 at completion; the results summary already names what was and was not provided.
 
+Also record each kind the user provided, so the dashboard and the report read it
+in one place instead of searching the project. The kinds are `scheduler`,
+`agentJobs`, `usage` and `bi`. Skip and later record nothing; a missing kind
+reads as not provided. Run it once per kind, after the paths are collected:
+
+```bash
+uv run --project plugin/skills/migration/assessment \
+  python plugin/skills/migration/assessment/scripts/metadata_tools.py \
+  --project-dir "<project_dir>" --add-provided-input <kind>
+```
+
+A failed write is a warning; continue.
+
 #### 5.1a Scheduler (when Informatica is in scope)
 
 Ask only when Informatica is in scope (5.3b). Ask even if SSIS is also in scope.
@@ -139,7 +153,7 @@ Ask only when SSIS is in scope (5.3a).
 > 3. Give me the query, I'll provide the file later
 
 - `have_files`: collect absolute paths of job scripts (`.sql` from SSMS, Script
-  Job as CREATE) or the CSV from the query.
+  Job as CREATE) or the CSV from the query. Record `agentJobs`.
 - `later`: paste `business-use-cases/references/sql-agent-jobs.sql` unchanged,
   then say: "Have a DBA review and run it; it only reads `msdb`. Export the
   result as CSV with headers and blank any `command` value that holds a secret.
@@ -165,7 +179,7 @@ The Discovery exports (5.7) are not a usage summary: they hold no object names.
 Do not offer them here.
 
 - `have_files`: collect absolute paths of the summary (CSV or similar). Reject a
-  raw log that is statement text only; ask for the aggregate instead.
+  raw log that is statement text only; ask for the aggregate instead. Record `usage`.
 - `later`: in the same turn say: "The source depends on the database: for
   Teradata, the DBQL object table aggregated by object; for SQL Server, index
   usage statistics (they reset when the instance restarts) or an Extended Events
