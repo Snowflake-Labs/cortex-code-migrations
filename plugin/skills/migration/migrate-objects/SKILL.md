@@ -108,7 +108,7 @@ Between work units, ask the user to run `/compact` to free up context.
 
 Cache the response — it drives the render in 2b and the drill-down `id`s in 2c.
 
-> **Solo projects.** `solo_project: true` means no other Snowflake user holds an open claim on this project, so the user is working on it alone right now. Claim, finish and rebase exactly as below, but talk about it as their own work: do not mention teammates, other users or anyone else rebasing, and do not ask who a claim is for. `next_objects` carries the same flag; when either response lacks it, keep the wording below.
+> **Solo projects.** `solo_project: true` means no other Snowflake user holds an open claim on this project, so the user is working on it alone right now. Claim, finish and rebase exactly as below, but talk about it as their own work: do not mention teammates, other users or anyone else rebasing, and do not ask who a claim is for. `next_objects` carries the same flag; when either response lacks it, keep the wording below, and do not mention solo projects at all (no "on a solo project this only tracks it" aside).
 
 If `groups` is empty, `blocked_groups` is empty, and `errored_count` and `done_count` are both 0, the user has no active claims. Tell them so and go to Step 2c → **"User picked `claimObjects`"** to pick up new work.
 

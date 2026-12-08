@@ -45,7 +45,7 @@ already has rows, so the load is skipped; a table with no rows there is a valid
 empty baseline, and the reply lists it in `emptySourceTables`. A table an
 in-scope ETL unit inserts into (`dependsOn` `INSERT`, `MERGE`, or `WRITES` on
 the unit or a part) is not probed: empty until the package runs, and
-`etlValidate` compares later. Unset skips the load with a note. When it does load, the loader
+`validateEtlValidate` compares later. Unset skips the load with a note. When it does load, the loader
 expands `--where` along declared FKs with constraints on. The table and its FK
 descendants are cleared (children first) and reloaded (parents first), so a
 delete never runs while a child in that set still references it. Parents those

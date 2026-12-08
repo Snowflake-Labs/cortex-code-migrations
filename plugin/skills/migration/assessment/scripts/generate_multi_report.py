@@ -57,6 +57,7 @@ from dynamic_sql_ewi_details import (  # noqa: E402
 from snowconvert_reports.console_utils import DONE  # noqa: E402
 from snowconvert_reports.ewi_heatmap import EWI_HEATMAP_CSS  # noqa: E402
 from snowconvert_reports.services.assessment_metadata import (  # noqa: E402
+    read_provided_inputs,
     resolve_assessment_name,
 )
 
@@ -120,16 +121,13 @@ except ImportError as e:
     DATA_LINEAGE_SUPPORT = False
 
 try:
-    from business_use_cases_report import (
-        BUSINESS_USE_CASES_CSS,
-        load_json_object as load_business_use_cases_json,
-        render_business_use_cases_html,
-        render_pending_objects_html,
-    )
+    from business_use_cases_report import BUSINESS_USE_CASES_CSS, render_business_use_cases_html
+    from discovery_use_cases import USE_CASES_DIR, load_use_cases
     BUSINESS_USE_CASES_SUPPORT = True
 except ImportError as e:
     print(f"Warning: Business use cases report generator not available: {e}", file=sys.stderr)
     BUSINESS_USE_CASES_SUPPORT = False
+    USE_CASES_DIR = Path("artifacts") / "assessment" / "use-cases"
 
 from conversion_issues_report import (
     conversion_issues_css,
@@ -1479,19 +1477,6 @@ def _planning_tab(tab_id: str, body: str) -> str:
     )
 
 
-def _optional_report_json(path: Path) -> Optional[Dict]:
-    """A companion artifact. Missing is normal; present but unreadable is a warning."""
-    if not path.is_file() or not BUSINESS_USE_CASES_SUPPORT:
-        return None
-    loaded = load_business_use_cases_json(path)
-    if loaded is None:
-        print(
-            f"Warning: could not read {path.name}; the business use cases report omits it.",
-            file=sys.stderr,
-        )
-    return loaded
-
-
 APP_VERSION_ENV = "AIM_APP_VERSION"
 
 
@@ -1537,7 +1522,7 @@ def generate_multi_report(
     effort_estimates_json: Path = None,
     workload_insights_json: Path = None,
     data_lineage_json: Path = None,
-    use_cases_json: Path = None,
+    use_cases_dir: Path = None,
     project_dir: Path = None,
     conversion_issues_json: Path = None,
     plugin_version: Optional[str] = None,
@@ -1679,45 +1664,24 @@ def generate_multi_report(
             print(f"  - Effort overrides: {override_count} from {overrides_path.name}")
 
     business_use_cases_html = ""
-    pending_objects_html = ""
     has_business_use_cases = False
     if BUSINESS_USE_CASES_SUPPORT:
-        wave_plan_artifact = None
-        use_case_effort_artifact = None
-        use_case_context_artifact = None
-        use_cases_body = None
-        if use_cases_json:
-            print(f"Loading business use cases from {use_cases_json}...")
-            use_cases_artifact = load_business_use_cases_json(use_cases_json)
+        use_cases_artifact = None
+        if use_cases_dir:
+            print(f"Loading business use cases from {use_cases_dir}...")
+            use_cases_artifact = load_use_cases(use_cases_dir)
+            if use_cases_artifact is not None:
+                use_cases_artifact["provided"] = read_provided_inputs(project_dir)
             if use_cases_artifact is None:
                 print(
-                    f"Warning: business use cases could not be read: {use_cases_json}",
+                    f"Warning: {use_cases_dir} has no usable candidates.json and review.json; "
+                    "the business use cases report omits them.",
                     file=sys.stderr,
                 )
-            else:
-                plan_path = Path(use_cases_json).parent / "wave-plan.json"
-                effort_path = Path(use_cases_json).parent / "use-case-effort.json"
-                context_path = Path(use_cases_json).parent / "use-case-context.json"
-                wave_plan_artifact = _optional_report_json(plan_path)
-                use_case_effort_artifact = _optional_report_json(effort_path)
-                use_case_context_artifact = _optional_report_json(context_path)
-                use_cases_body = render_business_use_cases_html(
-                    use_cases_artifact,
-                    wave_plan_artifact,
-                    use_case_effort_artifact,
-                    use_case_context_artifact,
-                )
-                has_business_use_cases = True
-        if use_cases_body is None:
-            use_cases_body = render_business_use_cases_html({"useCases": []})
-        business_use_cases_html = _planning_tab("business-use-cases", use_cases_body)
-        pending_objects_html = _planning_tab(
-            "pending-objects",
-            render_pending_objects_html(
-                wave_plan_artifact,
-                use_case_effort_artifact,
-                use_case_context_artifact,
-            ),
+        has_business_use_cases = use_cases_artifact is not None
+        business_use_cases_html = _planning_tab(
+            "business-use-cases",
+            render_business_use_cases_html(use_cases_artifact or {"useCases": []}),
         )
 
     if not exclusion_data and not dynamic_sql_data and not waves_info and not ssis_data and not informatica_data and not has_anti_patterns and not effort_estimates_json and not workload_insights_json and not has_data_lineage and not has_business_use_cases:
@@ -1918,7 +1882,6 @@ def generate_multi_report(
         project_dir=project_dir,
         conversion_issues_artifact=_conversion_issues_artifact(project_dir, conversion_issues_json),
         business_use_cases_html=business_use_cases_html,
-        pending_objects_html=pending_objects_html,
         business_use_cases_css=BUSINESS_USE_CASES_CSS if BUSINESS_USE_CASES_SUPPORT else "",
     )
     
@@ -2037,7 +2000,6 @@ def generate_html_template(
     project_dir: Path = None,
     conversion_issues_artifact: Dict = None,
     business_use_cases_html: str = "",
-    pending_objects_html: str = "",
     business_use_cases_css: str = "",
 ) -> str:
     """Generate the complete HTML template"""
@@ -3776,7 +3738,6 @@ def generate_html_template(
         ("journey", journey_overview_html),
         ("discovery", discovery_html),
         ("use-cases", business_use_cases_html),
-        ("pending", pending_objects_html),
         ("overview", overview_html),
         ("conversion-issues", conversion_issues_html),
         ("effort", effort_tab_html),
@@ -3804,7 +3765,6 @@ def generate_html_template(
         journey_overview_html: str,
         discovery_html: str,
         business_use_cases_html: str,
-        pending_objects_html: str,
         overview_html: str,
         conversion_issues_html: str,
         effort_tab_html: str,
@@ -6997,9 +6957,6 @@ def generate_html_template(
                     <a href="{_section_href('business-use-cases', home_href)}" class="nav-link" data-tab="business-use-cases" :class="{{active: activeTab === 'business-use-cases'}}">
                         Business use cases
                     </a>
-                    <a href="{_section_href('pending-objects', home_href)}" class="nav-link" data-tab="pending-objects" :class="{{active: activeTab === 'pending-objects'}}">
-                        Other objects
-                    </a>
                 </div>
                 <a href="{_section_href('overview', home_href)}" class="nav-section">
                     <span>Code/ETL Conversion</span>
@@ -7044,7 +7001,6 @@ def generate_html_template(
             {journey_overview_html}
             {discovery_html}
             {business_use_cases_html}
-            {pending_objects_html}
             {overview_html}
             {conversion_issues_html}
             {effort_tab_html}
@@ -7221,7 +7177,7 @@ def generate_html_template(
                     sourceDialect: {source_dialect_json},
                     // Must list every nav-link inside the group: the group is
                     // v-show'd on membership, so an omitted tab hides its own sub-nav.
-                    planningTabs: ['business-use-cases', 'pending-objects'],
+                    planningTabs: ['business-use-cases'],
                     codeEtlTabs: ['overview', 'conversion-issues', 'effort-estimates', 'waves', 'exclusion', 'dynamic-sql', 'etl'],
                     jsonData: dynamicSqlData,
                     searchQuery: '',
@@ -8461,7 +8417,6 @@ def generate_html_template(
         journey_overview_html=_empty_tab("journey"),
         discovery_html=_empty_tab("discovery"),
         business_use_cases_html=_empty_tab("business-use-cases"),
-        pending_objects_html=_empty_tab("pending-objects"),
         overview_html=_empty_tab("overview"),
         conversion_issues_html=_empty_tab("conversion-issues", "ci-tab"),
         effort_tab_html=_empty_tab("effort-estimates"),
@@ -8497,7 +8452,6 @@ def generate_html_template(
             ),
         ),
         "business-use-cases": (dict(business_use_cases_html=business_use_cases_html),),
-        "pending-objects": (dict(pending_objects_html=pending_objects_html),),
         "overview": (
             dict(overview_html=overview_html, effort_overrides_js=effort_overrides_js),
         ),
@@ -8560,7 +8514,6 @@ def generate_html_template(
             "journey_overview_html": journey_overview_html,
             "discovery_html": discovery_html,
             "business_use_cases_html": business_use_cases_html,
-            "pending_objects_html": pending_objects_html,
             "overview_html": overview_html,
             "conversion_issues_html": conversion_issues_html,
             "effort_tab_html": effort_tab_html,
@@ -8784,9 +8737,10 @@ def main():
     )
 
     parser.add_argument(
-        '--use-cases-json',
+        '--use-cases-dir',
         type=Path,
-        help='Path to use-cases.json produced by `scai assessment waves use-cases`.'
+        help='Directory with candidates.json and review.json from the agentic use-case discovery '
+             '(artifacts/assessment/use-cases).'
     )
 
     parser.add_argument(
@@ -8873,11 +8827,11 @@ def main():
             if candidate.is_file():
                 args.data_lineage_json = candidate
                 print(f"Using data lineage JSON: {candidate}", file=sys.stderr)
-        if not args.use_cases_json:
-            candidate = args.project_dir / "artifacts" / "assessment" / "waves" / "use-cases.json"
-            if candidate.is_file():
-                args.use_cases_json = candidate
-                print(f"Using business use cases JSON: {candidate}", file=sys.stderr)
+        if not args.use_cases_dir:
+            candidate = args.project_dir / USE_CASES_DIR
+            if (candidate / "review.json").is_file():
+                args.use_cases_dir = candidate
+                print(f"Using business use cases from: {candidate}", file=sys.stderr)
         if not args.effort_estimates_json:
             effort_dir = args.project_dir / "artifacts" / "assessment"
             if effort_dir.is_dir():
@@ -8907,8 +8861,8 @@ def main():
             if args.informatica_json:
                 print(f"Using Informatica JSON: {args.informatica_json}", file=sys.stderr)
 
-    if not args.exclusion_json and not args.dynamic_sql_json and not args.waves_json and not args.ssis_json and not args.informatica_json and not args.anti_patterns_json and not args.effort_estimates_json and not args.workload_insights_json and not args.data_lineage_json and not args.use_cases_json and not args.registry_dir:
-        print("Error: At least one data source (--exclusion-json, --dynamic-sql-json, --waves-json, --ssis-json, --informatica-json, --anti-patterns-json, --effort-estimates-json, --workload-insights-json, --data-lineage-json, --use-cases-json, --registry-dir, or --project-dir) must be provided", file=sys.stderr)
+    if not args.exclusion_json and not args.dynamic_sql_json and not args.waves_json and not args.ssis_json and not args.informatica_json and not args.anti_patterns_json and not args.effort_estimates_json and not args.workload_insights_json and not args.data_lineage_json and not args.use_cases_dir and not args.registry_dir:
+        print("Error: At least one data source (--exclusion-json, --dynamic-sql-json, --waves-json, --ssis-json, --informatica-json, --anti-patterns-json, --effort-estimates-json, --workload-insights-json, --data-lineage-json, --use-cases-dir, --registry-dir, or --project-dir) must be provided", file=sys.stderr)
         print_usage()
         sys.exit(1)
 
@@ -8960,10 +8914,6 @@ def main():
             f"Error: Data Lineage JSON file not found: {explicit_data_lineage_json}",
             file=sys.stderr,
         )
-        sys.exit(1)
-
-    if args.use_cases_json and not args.use_cases_json.exists():
-        print(f"Error: Business use cases JSON file not found: {args.use_cases_json}", file=sys.stderr)
         sys.exit(1)
 
     # Registry-driven waves data. Two modes:
@@ -9027,7 +8977,7 @@ def main():
                 effort_estimates_json=getattr(args, 'effort_estimates_json', None),
                 workload_insights_json=getattr(args, 'workload_insights_json', None),
                 data_lineage_json=getattr(args, 'data_lineage_json', None),
-                use_cases_json=getattr(args, 'use_cases_json', None),
+                use_cases_dir=getattr(args, 'use_cases_dir', None),
                 conversion_issues_json=getattr(args, 'conversion_issues_json', None),
                 project_dir=getattr(args, 'project_dir', None),
                 plugin_version=args.plugin_version,

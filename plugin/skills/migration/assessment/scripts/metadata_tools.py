@@ -32,7 +32,10 @@ if _scripts_dir not in sys.path:
     sys.path.insert(0, _scripts_dir)
 
 from snowconvert_reports.services.assessment_metadata import (  # noqa: E402
+    INPUT_KINDS,
+    add_provided_inputs,
     read_assessment_metadata,
+    read_provided_inputs,
     resolve_assessment_name,
     write_assessment_metadata,
 )
@@ -43,7 +46,7 @@ UNSET_DISPLAY = "(unset)"
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Read or write the name shown on a generated assessment report."
+        description="Read or write the assessment name and the optional inputs recorded for a report."
     )
     parser.add_argument(
         "--project-dir",
@@ -62,7 +65,33 @@ def main() -> None:
         metavar="NAME",
         help="store NAME as the report's assessment name",
     )
+    mode.add_argument(
+        "--add-provided-input",
+        metavar="KIND",
+        choices=INPUT_KINDS,
+        action="append",
+        help="record that the user provided this optional input (repeatable): "
+        + ", ".join(INPUT_KINDS),
+    )
+    mode.add_argument(
+        "--show-provided-inputs",
+        action="store_true",
+        help="print the recorded optional inputs, one per line; writes nothing",
+    )
     args = parser.parse_args()
+
+    if args.show_provided_inputs:
+        print("\n".join(read_provided_inputs(args.project_dir)))
+        return
+
+    if args.add_provided_input:
+        try:
+            recorded = add_provided_inputs(args.project_dir, args.add_provided_input)
+        except OSError as exc:
+            print(f"Error: could not write assessment.json: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Provided inputs: {', '.join(recorded)}")
+        return
 
     if args.show_assessment_name:
         # Stable `key: value` lines so SKILL.md can branch without parsing JSON.

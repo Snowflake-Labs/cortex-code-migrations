@@ -21,15 +21,7 @@ Read the registry entry (the executor passes `object_id`; if entered by name, lo
 | `source.platform` | source kind (`ssis`, `informatica`, …) |
 | `files.source.path` | source definition file (`.dtsx`, `.xml`, …); its stem is the YAML file name |
 
-The `etlSeed` task has a `taskCompleted` precondition on `deploy`, so the executor only dispatches this skill once the unit is deployed — you do not need to re-check deployment here.
-
-## Step 0b: Record skill start
-
-```
-transition_status(status="started", task="etlSeed", where="id = '{ETL_ID}'")
-```
-
-Do this once at entry. Finish with `transition_status` in Step 4.
+No state-machine task dispatches this skill: the stabilize route ends at `deploy`. It runs only when a user asks to seed an already-deployed unit, so confirm `cloudStatus.deployment` reads completed for it before starting.
 
 ## Step 1: Run `scai test seed`
 
@@ -45,7 +37,7 @@ scai test seed --where "id = '{ETL_ID}'" --append
 
 Platform is auto-detected per unit from the registry — no `--platform` flag. On success the file is written to `<files.artifacts.path>/etl-test/<name>.yml` (e.g. `artifacts/_etl/<unit>/Package/etl-test/Package.yml`) with the execution block and table pairs filled from the CUR. When an `external_command:` section is present, the side it names is emitted as `{type: external_command, wait_seconds: <n>}` — two keys and nothing else, since the command itself lives only in `test_config.yaml` — and the other side keeps its native block. Tune `wait_seconds` per unit if one package runs longer than the shared default. Review every generated YAML as described in [After a successful seed](#after-a-successful-seed) before reporting the result.
 
-**A failed seed is not yours to replace.** When `scai test seed` exits with an error — a failed connection test such as `Cannot open database …`, for one — do not write the YAML yourself from the CUR, the package or the Snowflake catalog. Report the command and its error to the user. Re-run it only after fixing the environment properly (starting the service, selecting the right registered connection — never repointing or editing a connection just to pass the test); otherwise this is a **STOPPING POINT**: ask the user how to proceed, and leave `etlSeed` started (Step 4).
+**A failed seed is not yours to replace.** When `scai test seed` exits with an error — a failed connection test such as `Cannot open database …`, for one — do not write the YAML yourself from the CUR, the package or the Snowflake catalog. Report the command and its error to the user. Re-run it only after fixing the environment properly (starting the service, selecting the right registered connection — never repointing or editing a connection just to pass the test); otherwise this is a **STOPPING POINT**: ask the user how to proceed, and stop there (Step 4).
 
 ### After a successful seed
 
@@ -125,7 +117,7 @@ informatica:
 **Never write a credential value into this file.** `username:` / `password:` are `${...}`
 references: the file is committed, and nothing downstream catches a literal — `--check-env` passes
 on one. If the user offers the password it goes to an exported variable or to the connection's own
-hidden prompt, never here. Then verify **every** seeded unit resolves before `etlValidate`:
+hidden prompt, never here. Then verify **every** seeded unit resolves before `scai test etl-validate`:
 
 ```bash
 scai test etl-validate --platform {PLATFORM_ID} --check-env
@@ -145,24 +137,6 @@ failure names the files whose leftover `TODO_INFA_*` or unset `${VAR}` would rea
   a unit-level value wins over the project-wide one. Hand-added overrides survive a re-seed with
   `--append`.
 
-## Step 4: Record Completion
+## Step 4: Hand Over
 
-Once the unit's YAML has a non-empty table list (`comparison.tables` / `validation.tables`) with `index_columns` filled and the user has confirmed it in a reply — their message in a later turn, never your own conclusion that the pairs and keys look right:
-
-```
-transition_status(status="advance", task="etlSeed", outcome="completed", where="id = '{ETL_ID}'")
-```
-
-The state machine routes to `etlValidate`. While a unit's seed has failed (Step 1), its table list is empty, or the user has not yet answered Step 2 or Step 3, do not advance that unit: leave `etlSeed` started and end your turn with the question.
-
-## Step 5: Exclusion
-
-To skip seeding (no live source system, or the packages are deprecated), disable the task at the project level in `.scai/config/plugin.yml`:
-
-```yaml
-tasks:
-  etlSeed:
-    enabled: false
-```
-
-A disabled task reads as **excluded** by the state machine: `etlValidate`'s `artifactExists` gate then treats `etlSeed` as a producer that will never run and is itself excluded rather than blocked (a hand-authored test YAML still readies `etlValidate`). This is **project-wide** — it disables `etlSeed` for every ETL unit. Per-unit exclusion is not supported: writing `codeStatus.etlSeed=excluded` on a single entry reads back as *completed*, not excluded.
+Once the unit's YAML has a non-empty table list (`comparison.tables` / `validation.tables`) with `index_columns` filled and the user has confirmed it in a reply — their message in a later turn, never your own conclusion that the pairs and keys look right — tell them the YAML is ready for `scai test etl-validate`. Nothing is advanced: the machine has no task for this skill. While a unit's seed has failed (Step 1), its table list is empty, or the user has not yet answered Step 2 or Step 3, end your turn with the question.

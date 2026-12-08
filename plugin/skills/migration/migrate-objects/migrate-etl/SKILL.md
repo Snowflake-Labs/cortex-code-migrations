@@ -19,7 +19,7 @@ The platform of an ETL code unit is recorded on its registry entry as `source.pl
 
 **Stabilization** for this version means: run `etl-stabilization` until its Final Validation phase reports clean. That covers everything `etl-stabilization` does — scan, ROADMAP, phased TDD across orchestration elements and dbt sub-projects, EWI fixes, etc.
 
-**After stabilization:** the unit advances to `deploy`. Deploying the stabilized ETL to Snowflake is handled by `scai code deploy` through the `deploy` tool (see Step 4), not by this skill and not by hand-running `snow`. Deploy is no longer terminal for ETL — once deployed, the unit advances to `etlSeed` and `etlValidate` to compare the live source package against the Snowflake output.
+**After stabilization:** the unit advances to `deploy`. Deploying the stabilized ETL to Snowflake is handled by `scai code deploy` through the `deploy` tool (see Step 4), not by this skill and not by hand-running `snow`. `deploy` is the last task of this route: once Snowflake holds the unit's dbt project and tasks the unit is done, and nothing compares the live source package against the Snowflake output.
 
 This skill is the **orchestrated (registry-backed) entry point** for ETL stabilization. It claims the unit and records the result on the registry, then delegates the actual fixing to `etl-stabilization`.
 
@@ -91,7 +91,7 @@ When `etl-stabilization` finishes its Final Validation cleanly, advance the stat
 transition_status(status="advance", task="etlStabilization", outcome="completed", where="id = '<etl_id>'")
 ```
 
-`etlStabilization` is not terminal: on `completed` the machine advances the unit to `deploy` (which deploys the converted ETL via `scai code deploy`). Continue to Step 4 to deploy. After a successful deploy the unit advances to `etlSeed` and then `etlValidate` for the live source-vs-Snowflake comparison (see `etl-seed/SKILL.md` and `etl-validate/SKILL.md`, loaded automatically by the executor).
+`etlStabilization` is not terminal: on `completed` the machine advances the unit to `deploy` (which deploys the converted ETL via `scai code deploy`). Continue to Step 4 to deploy. A successful deploy ends the unit; there is no seed or live source-vs-Snowflake comparison on this route.
 
 ## Step 4: Deploy
 
@@ -129,7 +129,7 @@ When the deploy returns success, advance the machine:
 transition_status(status="advance", task="deploy", outcome="completed", where="id = '<etl_id>'")
 ```
 
-On `completed` the machine routes the ETL unit to `etlSeed` (scaffold the test YAML), then `etlValidate` (live comparison). The executor loads those skills automatically.
+On `completed` the unit ends: `deploy` is the last task of this route, whether or not the project is deploy-only, once Snowflake holds its dbt project and tasks. The machine routes no seed or validation after it. (The validate-first route has its own seed and validation tasks and does not use this skill.)
 
 If the deploy fails and you cannot resolve it, call the same transition with `outcome="failed"` and a short `error=` summary, then surface it to the user.
 

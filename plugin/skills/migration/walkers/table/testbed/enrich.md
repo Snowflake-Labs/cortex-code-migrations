@@ -80,6 +80,7 @@ Call `testbed(phase="enrich", objectId=<id>, fragments={…})` with every fragme
 | `critique` | Report `entries` 0, or every `critique-request.json` entry `status: "pass"` → pass `verdict={"verdicts": []}` without opening the critic prompts. Else judge the `flag` entries with `<prompts>/critics/joins_critic.md` (structural) / `spec_critic.md` (value) per `verdict-contract.md`, passed as `verdict`. REJECT only with a verifiable mode-`a` citation; otherwise REVISE (mode `b`). |
 | `reject` | Re-run the prompt named by `prompt_type` (`critic` means rewrite the verdict). Re-author that fragment, dropping only the literals the citations name. |
 | `iterate` | Issues `blocking` with `remediation.enrichment_fixable: true` → re-run `remediation.enrichment_type` using the `hint`. `reason: critic_revise` → re-author the named fragments from each entry's `feedback`. |
+| `parent-wait` | Return `busy`: `waiting_on` names an FK parent that has not converted, already added to this table's `dependsOn`. Enrich cannot add a table. |
 | `documented-stop` | **Terminal.** Return `escalate` with `detail` / `citations`. |
 | `budget-exhausted` | **Terminal.** Return `escalate` with the report; a human fixes the fragment and re-runs with `reset_budget=true`. |
 
