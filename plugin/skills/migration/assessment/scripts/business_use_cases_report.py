@@ -233,6 +233,7 @@ def render_business_use_cases_html(use_cases: dict) -> str:
         return _page(EMPTY_LEAD, EMPTY_NOTICE, "")
 
     counted = len(cases)
+    show_reports = any(_int((case.get("metrics") or {}).get("reportCount")) > 0 for case in cases)
     noun = "business use case" if counted == 1 else "business use cases"
     lead = (
         f"{counted} {noun} found. Each one can migrate on its own, "
@@ -240,11 +241,19 @@ def render_business_use_cases_html(use_cases: dict) -> str:
     )
     body = (
         f'<div class="buc-stats">{_stat(counted, "Use cases")}</div>'
-        + _context_panel(use_cases.get("ssis"), use_cases.get("provided"))
-        + "".join(_card(case) for case in cases)
+        + _context_panel(use_cases.get("ssis"), _provided_inputs(use_cases))
+        + "".join(_card(case, show_reports) for case in cases)
     )
     notice = f"{APP_NOTICE} {coverage_note(counted, use_cases.get('candidates'))} {_ask_hint(cases)}"
     return _page(lead, notice, body)
+
+
+def _provided_inputs(use_cases: dict) -> list[str]:
+    """What the skill recorded, plus the BI layer when the project holds reports: staged reports are provided."""
+    provided = list(use_cases.get("provided") or [])
+    if use_cases.get("hasReports") and "bi" not in provided:
+        provided.insert(0, "bi")
+    return provided
 
 
 def coverage_note(named: int, candidates: int | None) -> str:
@@ -483,7 +492,7 @@ def _overlap_note(case: dict) -> str:
     return f"It shares {_and_list(parts)}, so migrating one delivers much of the other."
 
 
-def _card(case: dict) -> str:
+def _card(case: dict, show_reports: bool = False) -> str:
     metrics = case.get("metrics") if isinstance(case.get("metrics"), dict) else {}
     name = str(case.get("name") or "Untitled").strip() or "Untitled"
     purpose = str(case.get("purpose") or "").strip()
@@ -491,6 +500,7 @@ def _card(case: dict) -> str:
         _count(metrics.get("objectCount"), "Objects"),
         _count(metrics.get("sqlObjectCount"), "SQL"),
         _count(metrics.get("etlCount"), "ETL"),
+        *([_count(metrics.get("reportCount"), "Reports")] if show_reports else []),
         _count(metrics.get("schemaCount"), "Schemas"),
         _count(metrics.get("databaseCount"), "Databases"),
     ]

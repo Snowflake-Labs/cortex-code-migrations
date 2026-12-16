@@ -12,6 +12,12 @@ those already ran. You judge only the **semantic residue** the deterministic bac
 - The unsolved and readiness views already in use — your only testbed grounding evidence. Consume
   them as-is: never glob `artifacts/**`, read raw `*.testbed.json`, or re-filter constraints.
 
+## Grounding by a verified span
+An entry whose `anchors.grounding` is `verified_span` was grounded by a source span `scai` verified, carried in
+`anchors.evidence` (or `anchors.verified_spans`): the quote is on the line it cites, in the project source. Judge the
+entry's semantics against that quote. Do not cite `invented_literal` for a literal its quote contains, and do not cite
+`fk_parent_mismatch` for a join its quote states. An entry with no `grounding` anchor was grounded by mined rows, as before.
+
 ## Grounded-conservatism (the governing rule)
 Inspect exhaustively. **ACCEPT** if nothing in the source contradicts or under-supports the entry.
 Only fail a criterion when you can point at a specific, source-grounded defect. Do not REVISE by reflex.

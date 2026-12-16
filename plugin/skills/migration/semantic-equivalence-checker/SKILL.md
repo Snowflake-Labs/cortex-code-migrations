@@ -1,6 +1,6 @@
 ---
 name: semantic-equivalence-checker
-description: Check semantic equivalence between an Informatica PowerCenter workflow XML and its converted dbt model. Runs a deterministic structural and transform comparison, then adjudicates what it could not resolve by reading every sibling model in the workflow's directory, and writes a per-workflow verdict with file:line citations. Read-only — it never edits the dbt project. Triggers: semantic equivalence check, check semantic equivalence, run an equivalence check between Informatica and dbt, is this dbt conversion correct, does the dbt model match the Informatica mapping, Informatica vs dbt equivalence, semantic equivalence of a converted workflow, conversion checker.
+description: "Checks whether a converted dbt model is semantically equivalent to its Informatica PowerCenter workflow and writes a cited verdict, read-only. Use for: semantic equivalence check, does the dbt model match the Informatica mapping, is this dbt conversion correct."
 parent_skill: migration
 license: Proprietary. See License-Skills for complete terms
 ---

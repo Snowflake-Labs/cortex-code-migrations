@@ -46,7 +46,20 @@ def _count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _metrics(candidate: dict) -> dict:
+REPORT_KIND = "custom"
+
+
+def _report_count(candidate: dict, units: dict) -> int:
+    """The BI reports a use case reads or ends in: its units the discovery marks as a report."""
+    ids = set(candidate.get("definingUnitIds") or [])
+    for key in ("memberIds", "processIds", "hubIds"):
+        ids.update(candidate.get(key) or [])
+    for stage in candidate.get("stages") or []:
+        ids.update(stage.get("unitIds") or [] if isinstance(stage, dict) else [])
+    return sum(1 for unit_id in ids if (units.get(unit_id) or {}).get("kind") == REPORT_KIND)
+
+
+def _metrics(candidate: dict, units: dict) -> dict:
     features = candidate.get("features") or {}
     counts = features.get("counts") or {}
     etl = features.get("etl") or {}
@@ -55,6 +68,7 @@ def _metrics(candidate: dict) -> dict:
         "sqlObjectCount": _count(counts.get("dataObjects")),
         # The ETL jobs it runs on any platform (mappings, SSIS packages); an older file has only the matched mappings.
         "etlCount": _count(counts.get("etlJobs")) or _count(etl.get("mappings")),
+        "reportCount": _report_count(candidate, units),
         "schemaCount": len(features.get("schemas") or {}),
         "databaseCount": len(features.get("databases") or {}),
         "missingCount": _count(counts.get("missing")),
@@ -114,7 +128,7 @@ def _use_case(candidate: dict, review: dict, units: dict, names: dict[str, str])
         "purpose": str(review.get("narrative") or ""),
         "status": str(review.get("status") or ""),
         "confidence": str(review.get("confidence") or ""),
-        "metrics": _metrics(candidate),
+        "metrics": _metrics(candidate, units),
         "evidence": evidence,
         "openQuestions": [str(q) for q in review.get("openQuestions") or []],
         "seeds": [_seed(str(unit_id), units) for unit_id in candidate.get("definingUnitIds") or []],
@@ -145,7 +159,15 @@ def build_use_cases(candidates: dict, review: dict) -> dict:
         "useCases": [_use_case(candidate, item, units, names) for candidate, item in entries],
         "ssis": _has_ssis(candidates.get("workload")),
         "candidates": sum(1 for candidate in by_id.values() if _substantial(candidate)),
+        "hasReports": _has_reports(candidates.get("workload")),
     }
+
+
+def _has_reports(workload: object) -> bool:
+    """Whether the project holds BI reports, which makes the BI layer provided whether or not the skill recorded it."""
+    found = workload.get("found") if isinstance(workload, dict) else None
+    bi = found.get("bi") if isinstance(found, dict) else None
+    return _count(bi.get("units") if isinstance(bi, dict) else None) > 0
 
 
 def _has_ssis(workload: object) -> bool | None:

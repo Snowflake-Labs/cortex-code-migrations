@@ -2,7 +2,7 @@
 
 After creating the test YAML files, capture baselines from the source database and upload to Snowflake.
 
-> **⚠️ SCOPE: Capture baselines for ONE object at a time.**
+> **⚠️ SCOPE: Capture baselines only for the objects this request names — several together is fine; never capture any object outside that set.**
 
 ## Record task start
 

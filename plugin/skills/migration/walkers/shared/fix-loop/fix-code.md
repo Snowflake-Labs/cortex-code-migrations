@@ -8,6 +8,8 @@ retries the step's `failedTask`. Do not spawn `test_case_verifier` here.
 
 On a repeat pass, do not retry an unchanged approach.
 
+An ETL unit (`kind=etl`): [etl.md](etl.md) replaces §1 and §5; §3 still decides.
+
 From the first step's `files`, read the source SQL (`files.source`), the converted
 SQL (`files.converted`) and the failure of `failedTask`:
 
@@ -103,6 +105,8 @@ them. Do not rewrite the database qualifier to the SNAP / configure name —
 meanings (CHECK drop so COPY can run, `RTRIM` for trailing-space collation).
 
 Push before `walk done` — a live sandbox pair does not make disk live. A push returns `{ok: true}`; on failure do what `fix` says.
+If `walk done` reads Terminal, report it. Never change `configure` scope or
+flow, or edit `.scai/config`, to make the retry appear.
 
 | Need | Call |
 |---|---|

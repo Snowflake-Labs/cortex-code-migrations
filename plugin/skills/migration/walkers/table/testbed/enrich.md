@@ -28,6 +28,7 @@ a routine came from that routine's predicate or join: find it with `source_evide
 | anti-join `branch_predicate` (`NOT EXISTS` / `LEFT JOIN … IS NULL`) | `structural/anti_join_tables.md` |
 | `date_pair`, column-vs-column date `branch_predicate` | `structural/temporal_alignment.md`; confirm or omit each row, never invent a pair no row offers |
 | `branch_predicate` (value arm) | `value/branch_values.md` |
+| `branch_gaps` (from `mine`, an ETL package's untaken branches) | **Branch gaps** below |
 | `enum_domain` (undeclared) | `value/inferred_enum.md`, covering every value in the row's `mined_values` (what routines write or test); unclassifiable residue → `value/flag_for_llm.md` |
 | `check` / lookup floors | `value/must_include.md` |
 | column null semantics | `value/null_fraction_override.md` |
@@ -43,6 +44,14 @@ a routine came from that routine's predicate or join: find it with `source_evide
 - `own`: the other tables are already generated. Write `structural/correlated_groups.md`. A
   tuple cell on another table's column must be a literal the row tests; never a key, an FK
   value, or a parameter-tested column.
+
+**Branch gaps.** Each `branch_gaps` entry is a package branch (`branch`) that no testbed row
+reached, with the `condition` that takes it (`[Region] == "W"`). Read the package
+(`files.source.path` of the ETL unit) to follow the condition's column back to this table's
+column, then put each literal it tests into `branch_values` `must_include` on that column; keep
+the values a kept `branch_values` fragment already has, since an inline type replaces its file.
+A condition that names no column of this table, or none you can trace, needs nothing. When no
+gap reaches this table and `unsolved` is empty, return `done` without calling enrich.
 
 **Single-row reads.** `mine` lists no row for this, so check the routines' files yourself. A routine
 that reads one row per key behind a flag predicate, as a scalar assignment
@@ -78,7 +87,7 @@ Call `testbed(phase="enrich", objectId=<id>, fragments={…})` with every fragme
 | `stop_kind` | Do |
 |---|---|
 | `critique` | Report `entries` 0, or every `critique-request.json` entry `status: "pass"` → pass `verdict={"verdicts": []}` without opening the critic prompts. Else judge the `flag` entries with `<prompts>/critics/joins_critic.md` (structural) / `spec_critic.md` (value) per `verdict-contract.md`, passed as `verdict`. REJECT only with a verifiable mode-`a` citation; otherwise REVISE (mode `b`). |
-| `reject` | Re-run the prompt named by `prompt_type` (`critic` means rewrite the verdict). Re-author that fragment, dropping only the literals the citations name. |
+| `reject` | Re-run the prompt named by `prompt_type` (`critic` means rewrite the verdict). Re-author that fragment, dropping only the literals the citations name. When `reason` is `critic_backbone` and the source states what mining missed (a literal, a join), author a `contract_facts` fragment citing the line (`file`, `line`, `quote`) instead of dropping it; `scai` verifies the line and the critic grounds the entry on it. |
 | `iterate` | Issues `blocking` with `remediation.enrichment_fixable: true` → re-run `remediation.enrichment_type` using the `hint`. `reason: critic_revise` → re-author the named fragments from each entry's `feedback`. |
 | `parent-wait` | Return `busy`: `waiting_on` names an FK parent that has not converted, already added to this table's `dependsOn`. Enrich cannot add a table. |
 | `documented-stop` | **Terminal.** Return `escalate` with `detail` / `citations`. |

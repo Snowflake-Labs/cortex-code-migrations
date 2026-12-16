@@ -57,7 +57,9 @@ internal static class ProducerParameters
         IsParameter = p.IsParameter,
         IsProjectVariable = true,
         // Unquoted, YAML reads an ISO date as a date and 10 as an int; a VARCHAR stays a string.
-        RenderValueDoubleQuoted = string.Equals(p.DataType, "VARCHAR", StringComparison.OrdinalIgnoreCase),
+        ValueRenderStyle = string.Equals(p.DataType, "VARCHAR", StringComparison.OrdinalIgnoreCase)
+          ? EtlVariableValueRenderStyle.DoubleQuoted
+          : EtlVariableValueRenderStyle.Default,
       })
       .ToList();
   }

@@ -30,11 +30,27 @@ Ask via `ask_user_question` (`multiSelect = false`):
 
 The engine reads exactly one file of that name under `source/_etl/`. Write that path.
 
-## Step 2: Collect the document
+## Step 2: Snowflake connection and target database
 
-Load [references/schema.md](./references/schema.md) and collect only the fields the user names. Leave out a field they did not ask for, including engine defaults.
+On **Author** or **Edit**, settle the Snowflake target before asking for any field. `landing.database` is a Snowflake database, and conversion has not asked for a connection or target yet: setup asks for them after conversion. Never take a connection that `configure()` resolved on its own, such as the TOML default, as the user's choice.
 
-## Step 3: Validate, then write
+Follow [../../setup/configure-snowflake-target.md](../../setup/configure-snowflake-target.md) Step 1 and Step 2 and ask both questions there. Then confirm the two values via `ask_user_question` (`multiSelect = false`) with **Yes, continue** and **Change something**:
+
+> Snowflake connection: `<connection>` · Target database: `<database>`. Correct?
+
+Once the user confirms, persist them in one call, passing `snowflake_database` only when none was set or the user changed it:
+
+```
+configure(snowflake_connection="<name>", snowflake_database="<db>")
+```
+
+Skip that skill's recap, metadata checks and deploy steps: setup runs them after conversion and shows these values again there.
+
+## Step 3: Collect the document
+
+Load [references/schema.md](./references/schema.md) and collect only the fields the user names. Leave out a field they did not ask for, including engine defaults. When you ask for `landing.database`, offer the target database from Step 2 as its default.
+
+## Step 4: Validate, then write
 
 From this skill's `scripts/` directory, validate before the file is written:
 
@@ -52,6 +68,6 @@ python3 database_ingestion_config.py round-trip source/_etl/database-ingestion-c
 
 Keys that were present stay present. Keys they did not set stay absent. Write the file only after validate exits 0.
 
-## Step 4: Return
+## Step 5: Return
 
 Tell the user whether the file was written, edited, or skipped, and the path when one exists. Return to [../SKILL.md](../SKILL.md) Step 3. Conversion is that skill's next step.

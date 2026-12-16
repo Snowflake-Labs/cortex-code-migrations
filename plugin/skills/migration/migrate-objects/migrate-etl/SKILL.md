@@ -129,7 +129,7 @@ When the deploy returns success, advance the machine:
 transition_status(status="advance", task="deploy", outcome="completed", where="id = '<etl_id>'")
 ```
 
-On `completed` the unit ends: `deploy` is the last task of this route, whether or not the project is deploy-only, once Snowflake holds its dbt project and tasks. The machine routes no seed or validation after it. (The validate-first route has its own seed and validation tasks and does not use this skill.)
+On `completed` the unit ends: `deploy` is the last task of this route, whether or not the project is deploy-only, once Snowflake holds its dbt project and tasks. The machine routes no seed or validation after it. (The two-sided route, chosen when a source system is available, has its own seed and validation tasks and does not use this skill.)
 
 If the deploy fails and you cannot resolve it, call the same transition with `outcome="failed"` and a short `error=` summary, then surface it to the user.
 

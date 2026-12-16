@@ -196,15 +196,17 @@ means `migration/dbt/setup.md`, a sibling of `setup/`.
 | `chooseConversionSettings`       | inline prompt (queued in `then_ask` from `chooseMigrationExtras`). Stores `tailor_conversion_settings` for the `convert` skill. |
 | `chooseEtlPlatform`              | inline prompt — **multi-select** ETL platform card, only when the user picked the ETL extra. Fixed text: ask every option's label and description exactly as served, never shortened (each AI-First option says it is not native support). Stores `etl_platforms` for the register skill. |
 | `registerCode`                   | sub-skill: `register-code-units/SKILL.md`                         |
+| `prepareCode`                    | sub-skill: `prepare-code/SKILL.md`                                |
 | `convertCode`                    | sub-skill: `convert/SKILL.md`                                     |
 | `dbtRepoint`                     | sub-skill: `dbt/SKILL.md` (dbt path only — agentic YAML/macro refinement after `--dbt`) |
 | `runAssessment`                  | sub-skill: `assessment/SKILL.md`                                  |
-| `chooseEtlFlow`                  | inline prompt (`next_prompt`) — recommended stabilize-first vs. validate-first ETL routing; writes `etl_flow=stabilize|validate`, then continues to `continueToMigration` |
+| `chooseEtlFlow`                  | inline prompt (`next_prompt`) — asks whether a source system is available for two-sided testing of the ETL packages (yes = `validate`, no = `stabilize`); SSIS and Informatica PowerCenter only, DataStage is never asked and tests one-sided; writes `etl_flow=stabilize|validate`, then continues to `continueToMigration` |
 | `continueToMigration`            | inline prompt (`next_prompt`) — continue into migration setup or stop at the assessment report; autonomous only |
 | `chooseRunMode`                  | inline prompt (`next_prompt`) — full migration run autonomously, full migration approved manually, or deploy & fix only (no source database); each answer carries its `then`. `deploy_only` is saved as `migration_scope: deploy_only` with manual run mode, and setup then ends after `configureSandboxProfile` |
 | `chooseAutonomousSubagentCount`  | inline prompt (`next_prompt`) — autonomous only; persist the project-wide concurrent sub-agent limit |
 | `configureGit`                   | sub-skill: `setup/git.md`                                         |
-| Default (non-Snowflake) branch   | `configureGit` → `configureSandboxProfile` → `chooseTestingPath`  |
+| `prepWorkload`                   | sub-skill: `workload-prep/SKILL.md` — no in-scope object may depend on a missing or out-of-scope one; done on its own when none does |
+| Default (non-Snowflake) branch   | `configureGit` → `prepareCode` (SQL) or `prepWorkload` (dbt/midway) → `configureSandboxProfile` → `chooseTestingPath`  |
 | Snowflake-source branch          | `configureSnowflakeTarget` → `setupDataInfrastructure` → `dataStrategy` (skips sandbox profile) |
 | `configureSandboxProfile`        | sub-skill: `setup/configure-sandbox-profile.md` — authoritative source + Snowflake connections and database bindings for migration execution |
 | `configureSnowflakeTarget`       | sub-skill: `setup/configure-snowflake-target.md` (Snowflake-source path only) |
@@ -220,9 +222,11 @@ follows that, then run mode, which also asks the migration scope (with
 autonomous off it is the continue gate, offering full or deploy & fix only).
 Everything else — git included — follows the `chooseRunMode` prompt. Never
 answer it for the user: deploy-only rules out autonomous mode, and
-`configure` refuses `run_mode="autonomous"` while it is set.
+`configure` refuses `run_mode="autonomous"` while it is set. Workload prep
+comes right after git, so "Not now" still stops at the report and prep's
+edits land in the sandbox step's commit.
 
-The milestone commits (`registerCode`, `convertCode`, `runAssessment`) need git,
+The milestone commits (`registerCode`, `convertCode`, then `runAssessment`) need git,
 which is configured after that prompt, so they land together on the first
 `progress_setup()` after `configureGit`.
 
@@ -250,7 +254,8 @@ Skip a step only when the user said to skip it. To skip it for this run, call
 `progress_setup(mode="setup", skip="<task>")`. The response
 resolves the next step exactly as a normal call would (for the last step,
 `completed: true`) — act on it directly. Nothing is persisted, so the step
-is offered again later; for a permanent opt-out use
+is offered again later (`prepWorkload` only until the sandbox step after it
+is done); for a permanent opt-out use
 `configure(tasks={"<task>": {"enabled": false}})`.
 
 `runAssessment` is never skipped for a run: a request to migrate (and

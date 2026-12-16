@@ -20,6 +20,7 @@ Platform-specific guides are organized under `platforms/{platform_id}/`. See [pl
 |----------|---------|--------------------|-----------------------|---------------|------|
 | SSIS | [platform-profile.md](../platforms/ssis/platform-profile.md) | [control-flow-guide.md](../platforms/ssis/control-flow-guide.md) | [dataflow-guide.md](../platforms/ssis/dataflow-guide.md) | [element-types.md](../platforms/ssis/element-types.md) | [ewi/](../platforms/ssis/ewi/) |
 | Informatica | [platform-profile.md](../platforms/informatica/platform-profile.md) | [workflow-guide.md](../platforms/informatica/workflow-guide.md) | [mapping-guide.md](../platforms/informatica/mapping-guide.md) | [element-types.md](../platforms/informatica/element-types.md) | [ewi/](../platforms/informatica/ewi/) |
+| DataStage (Preview) | [platform-profile.md](../platforms/datastage/platform-profile.md) | [sequence-job-guide.md](../platforms/datastage/sequence-job-guide.md) | [parallel-job-guide.md](../platforms/datastage/parallel-job-guide.md) | [element-types.md](../platforms/datastage/element-types.md) | [ewi/](../platforms/datastage/ewi/) |
 
 ### Shared EWI / FDM Fix Guides
 
@@ -137,6 +138,32 @@ Located under `platforms/informatica/ewi/`. These guides are loaded when `platfo
 | [SSC-FDM-INF0002.md](../platforms/informatica/ewi/SSC-FDM-INF0002.md) | SSC-FDM-INF0002 | Informatica functional difference |
 | [SSC-FDM-INF0015.md](../platforms/informatica/ewi/SSC-FDM-INF0015.md) | SSC-FDM-INF0015 | Informatica functional difference |
 | [SSC-FDM-INF0016.md](../platforms/informatica/ewi/SSC-FDM-INF0016.md) | SSC-FDM-INF0016 | Informatica functional difference |
+
+### DataStage-Specific EWI / FDM Fix Guides
+
+Located under `platforms/datastage/ewi/`. These guides are loaded when `platform_id` is `datastage`.
+
+| File | Code | Description |
+|------|------|-------------|
+| [SSC-EWI-DS0001.md](../platforms/datastage/ewi/SSC-EWI-DS0001.md) | SSC-EWI-DS0001 | Sequence job activity cannot be converted |
+| [SSC-EWI-DS0002.md](../platforms/datastage/ewi/SSC-EWI-DS0002.md) | SSC-EWI-DS0002 | Stage not supported |
+| [SSC-EWI-DS0003.md](../platforms/datastage/ewi/SSC-EWI-DS0003.md) | SSC-EWI-DS0003 | Unexpected exception converting a transformation (Funnel without arms) |
+| [SSC-EWI-DS0005.md](../platforms/datastage/ewi/SSC-EWI-DS0005.md) | SSC-EWI-DS0005 | Expression or parameter-set binding not supported |
+| [SSC-EWI-DS0008.md](../platforms/datastage/ewi/SSC-EWI-DS0008.md) | SSC-EWI-DS0008 | Table definition not converted |
+| [SSC-EWI-DS0017.md](../platforms/datastage/ewi/SSC-EWI-DS0017.md) | SSC-EWI-DS0017 | Transformer reject link pending translation |
+| [SSC-EWI-DS0019.md](../platforms/datastage/ewi/SSC-EWI-DS0019.md) | SSC-EWI-DS0019 | Self-updating stage variable uses ORDER BY 1 |
+| [SSC-EWI-DS0020.md](../platforms/datastage/ewi/SSC-EWI-DS0020.md) | SSC-EWI-DS0020 | Self-referencing stage variable not converted |
+| [SSC-EWI-DS0022.md](../platforms/datastage/ewi/SSC-EWI-DS0022.md) | SSC-EWI-DS0022 | PxPivot uses ORDER BY 1 |
+| [SSC-EWI-DS0024.md](../platforms/datastage/ewi/SSC-EWI-DS0024.md) | SSC-EWI-DS0024 | Update-then-insert write not parsed |
+| [SSC-FDM-DS0002.md](../platforms/datastage/ewi/SSC-FDM-DS0002.md) | SSC-FDM-DS0002 | Target location comes from an empty job parameter |
+| [SSC-FDM-DS0005.md](../platforms/datastage/ewi/SSC-FDM-DS0005.md) | SSC-FDM-DS0005 | Source table identity comes from an empty job parameter |
+| [SSC-FDM-DS0006.md](../platforms/datastage/ewi/SSC-FDM-DS0006.md) | SSC-FDM-DS0006 | Job parameter has no declared value |
+| [SSC-FDM-DS0007.md](../platforms/datastage/ewi/SSC-FDM-DS0007.md) | SSC-FDM-DS0007 | Remove Duplicates survivor not defined |
+| [SSC-FDM-DS0009.md](../platforms/datastage/ewi/SSC-FDM-DS0009.md) | SSC-FDM-DS0009 | Terminator stop does not wait for running tasks |
+| [SSC-FDM-DS0010.md](../platforms/datastage/ewi/SSC-FDM-DS0010.md) | SSC-FDM-DS0010 | Warning trigger never fires |
+| [SSC-FDM-DS0011.md](../platforms/datastage/ewi/SSC-FDM-DS0011.md) | SSC-FDM-DS0011 | Parameter set referenced but not in the source |
+| [SSC-FDM-DS0013.md](../platforms/datastage/ewi/SSC-FDM-DS0013.md) | SSC-FDM-DS0013 | Exception handler runs once at the end |
+| [SSC-FDM-DS0014.md](../platforms/datastage/ewi/SSC-FDM-DS0014.md) | SSC-FDM-DS0014 | Job activity selects a parameter-set value file |
 
 ### Agent Prompts
 

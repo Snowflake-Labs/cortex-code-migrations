@@ -61,7 +61,9 @@ This helper only inventories files registration already staged. Do not copy
 templates during assessment.
 
 Record every returned `pbit_files[].path` as a project-relative path in
-`data_lineage.staged_pbits`.
+`data_lineage.staged_pbits`. When `pbit_count` is above zero, also record the BI
+layer with `metadata_tools.py --add-provided-input bi` (the command in 5.1), so
+the report and dashboard list it as provided.
 
 - `data_lineage.dispatch`: always set `true`, even when the list is empty, and
   dispatch `data-lineage`.
