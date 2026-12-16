@@ -249,8 +249,9 @@ the analyses run. In two or three plain sentences, with no table or checklist:
 - say that on a large project the slow ones can run for many minutes, and that
   you post a short line every few minutes until they finish;
 - say how the user will know the step is done: you report each analysis as it
-  finishes, then you build the combined report (`assessment/report/index.html` and `assessment-report.zip`), which
-  ends the step.
+  finishes, then you build the combined report, which
+  ends the step. Do not write the report's file path in this message: the
+  app turns a path into an Open button, and nothing can be opened yet.
 
 **Update as they finish, and while they run.** Each time the hub wait returns,
 write one sentence, then wait again. When analyses finished, name them with
@@ -585,8 +586,9 @@ user has just answered the setup machine's `continueToMigration` gate, so
 progress_setup(answers={"continue_to_migration": "true"})
 ```
 
-Act on that response as `setup/SKILL.md` describes — it walks git, the Snowflake
-target and the testing choice. Calling a bare `progress_setup()` here instead
+Act on that response as `setup/SKILL.md` describes — it walks git, workload
+prep (when an in-scope object depends on a missing one), the Snowflake target
+and the testing choice. Calling a bare `progress_setup()` here instead
 makes the machine put the same question to the user a second time. The same
 applies later: if the user reviews the report and *then* says to move on, submit
 the answer with that call. Do not load `../migrate-objects/SKILL.md` directly

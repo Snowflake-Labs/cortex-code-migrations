@@ -24,7 +24,9 @@ internal static class ReconciliationTests
       ForeignDialectBleedClassification();
       IdentifierTests.DbtProjectNameIsAValidIdentifier();
       AssessmentBuilderTests.HasStatusReportsRegisteredStatuses();
-      Console.WriteLine("ReconciliationTests: 6 passed");
+      ProducerParametersTests.VarcharIsDoubleQuotedOtherTypesUseDefault();
+      ProducerParametersTests.RenderedDbtVarsKeepVarcharQuotedAndOthersUnquoted();
+      Console.WriteLine("ReconciliationTests: 8 passed");
       return 0;
     }
     catch (Exception ex)

@@ -286,10 +286,10 @@ skill routes, and Stabilization repairs.
 `platforms/unsupported/` acting-loop work (unfiled I-36) and do not run
 `dbt-fixer` against a Hop tree to invent one. An AI-First unit takes the validate-first
 route (`etl_flow=validate`) whatever the project's `etl_flow`: after convert the machine routes the unit to
-deploy, then `validateEtlSeed`, then `validateEtlValidate`
+deploy, then `seedEtlTests`, `arrangeEtlData` and `validateEtl`
 (`scai test etl-validate --platform apacheHop`). A comparison failure (or an
-ETL deploy failure) is then dispatched to `validateEtlRepair`, the test-fix
-loop that reads this unit's brief, element map and gate evidence; other
+ETL deploy failure) enters the shared fix loop, `applyRules` then `fixCode`,
+whose ETL repair reads this unit's brief, element map and gate evidence; other
 failure classes stop with their reason. Never write
 `etlStabilization` status yourself — not completed, not excluded, not
 skipped; the machine owns which ETL tasks run. Validate uses the generic

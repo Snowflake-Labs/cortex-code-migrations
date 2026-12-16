@@ -66,7 +66,9 @@ rows over `# expects empty` ones (at most two of those per object), then data-dr
 Prefix each kept row's comment with its writer, `# <data_driven|edge_cases|business_logic>: <its comment>` —
 §7 routes a vacuous row back to the writer that made it.
 
-Replace `validation.test_cases:` in `yaml_path` with the merged list. Do not touch `steps:`, `modifies_data:`, or
+Replace `validation.test_cases:` in `yaml_path` with the merged list. Copy each kept row whose comment says
+`# expects empty` into `validation.expects_empty:` too (the comment alone is not read; see
+[step-based-yaml.md → expects_empty](step-based-yaml.md#expects_empty)). Do not touch `steps:`, `modifies_data:`, or
 `affected_tables:`. Row shape: [step-based-yaml.md → Placeholders](step-based-yaml.md#placeholders-and-test_cases).
 
 ## 6. Done

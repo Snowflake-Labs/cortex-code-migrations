@@ -1,10 +1,7 @@
 ---
 name: dbt-test-gen
 parent_skill: etl-stabilization
-description: >
-  Generate dbt tests (seeds, schema tests, singular assertions) for ETL-to-Snowflake
-  ETL dbt sub-projects. Scoped to dbt projects assigned to the current phase. Use when
-  the stabilization skill invokes dbt test generation.
+description: "Generates dbt seeds, schema tests, and singular assertions for the current phase's ETL dbt projects. Loaded by etl-stabilization."
 license: Proprietary. See License-Skills for complete terms
 ---
 

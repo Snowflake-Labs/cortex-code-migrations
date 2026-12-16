@@ -1,28 +1,37 @@
 ---
 name: validate-etl-repair
-description: Repair one converted ETL unit from a deploy or validation failure without entering stabilization.
+description: Interactive fixCode for one ETL unit on the validate flow (or an AI-First unit). Repair it from its deploy, dbt-quality or validation failure without entering stabilization.
 license: Proprietary. See License-Skills for complete terms
 ---
 
 # Validate ETL Repair
 
-Repair one `kind=etl` unit from its exact deploy or ETL validation failure.
-This is both a standalone entry point and the isolated `validateEtlRepair`
-executor. It is not a router: do not load the live
-`migrate-etl/SKILL.md`, SQL-object `migrate-object/DIAGNOSE_FIX.md`,
-`rule-engine/apply/SKILL.md`, or any stabilization fixer.
+Repair one `kind=etl` unit from its exact deploy, dbt-quality or ETL validation
+failure. This is the interactive executor of `fixCode` for an ETL unit on
+`etl_flow: validate` and for an AI-First unit; a walker follows
+`walkers/shared/fix-loop/fix-code.md` instead. It is not a router: do not load
+the stabilize flow's `migrate-etl/SKILL.md`, SQL-object
+`migrate-object/DIAGNOSE_FIX.md`, or any stabilization fixer.
 
-Never stamp or reset `fixCode` or `applyRules`.
-When the machine dispatches this skill, follow the validate-only lifecycle in
-Step 6: reset failed `validateEtlValidate`, then complete
-`validateEtlRepair`. Those are the only task-status writes this skill owns.
+`applyRules` ran just before this task, so do not search or apply rules again.
+The only task-status writes this skill owns are `fixCode`'s (Step 0 and
+Step 6). Never reset `validateEtl`, `deploy` or `auditDbtQuality`: after
+`fixCode` completes, the machine retries the task that failed, and after a
+validation failure it arranges the inputs again first.
+
+## Step 0: Record skill start
+
+```text
+transition_status(status="started", task="fixCode", where="id = '<ETL_ID>'")
+```
 
 ## Contract
 
 Required input:
 
 - one ETL registry id (`ETL_ID`)
-- the exact deploy or `scai test etl-validate` failure to repair
+- the exact failure to repair: the task that failed (`deploy`, `auditDbtQuality`
+  or `validateEtl`) and its error
 - the target connection and database when live deploy verification is requested
 
 Use only current registry data, the failure, and canonical source and converted
@@ -41,9 +50,16 @@ wrong.
 Query the registry for `id`, `kind`, `source`, `files`, `parts`, and
 `codeStatus`. Stop with `not-applicable` if `kind` is not `etl`.
 
-Use the recorded deploy failure, or the last `scai test etl-validate` output
-and validation status, as the failure evidence. ETL validation does not produce
-SQL-object `results.json`; do not enter the `runTests` path.
+Read the evidence of the task that failed:
+
+| Failed task | Evidence |
+|---|---|
+| `deploy` | `cloudStatus.deployment`: each failed part's error |
+| `auditDbtQuality` | `extensions.tasks.auditDbtQuality.details.audit`, then the `unit` rows of `.scai/dbt-quality/findings.jsonl` for this unit's projects |
+| `validateEtl` | `codeStatus.validateEtlValidate` and the last `scai test etl-validate` output |
+
+ETL validation does not produce SQL-object `results.json`; do not enter the
+`runTests` path.
 
 Build the repair worklist:
 
@@ -90,7 +106,7 @@ Classify the exact failure in this order:
 
 | Failure | Repair |
 |---|---|
-| `codeStatus.validateEtlValidate.error` is not `comparison` (`tooling`, `UNRESOLVED_BINDING_TOKEN`, `DEPENDENT_TABLE_MISSING`) | The machine does not dispatch these. Entered by hand, stop with `not-applicable` and relay the stop reason; do not edit. |
+| `codeStatus.validateEtlValidate.error` is neither `comparison` nor `sql` (`tooling`, `UNRESOLVED_BINDING_TOKEN`, `DEPENDENT_TABLE_MISSING`) | The machine does not dispatch these. Entered by hand, stop with `not-applicable` and relay the stop reason; do not edit. |
 | Deploy failed with `DEP0041` (`cloudStatus.deployment.details.error` is `linked_predecessor`): the package waits for a task of another ETL package that is not deployed | The machine does not dispatch this. Entered by hand, stop with `not-applicable` and name the package it waits for; do not edit. |
 | `--check-env` failed | Stop. Surface the connection, credential, or platform-tooling error; do not edit conversion output. |
 | A compared table is missing on either side (`not found or has no columns`, `does not exist`) | Environment or arrange: `not-applicable`. Name the table and the side; do not edit code or YAML. |
@@ -99,7 +115,9 @@ Classify the exact failure in this order:
 | The difference is only in rows a stateful sink held from an earlier run (its transform is listed under the platform table's `runtime.stateful_transforms`, or `sink_writes.json` gives it a keyed or versioned mode) | Arrange or runtime: `not-applicable`. Name the sink and the rows it carried over; do not edit the model or its macros. |
 | `UPSTREAM_EMPTY`, `DATA_DRIFT`, or unresolved write-set | Repair ETL seed ordering, isolation, or write-set metadata; do not rewrite generated SQL or dbt. |
 | YAML shape, `index_columns`, empty, or vacuous comparison | Edit the ETL test YAML only. Do not deploy. |
+| A `!!!RESOLVE EWI!!!` / `SSC-EWI-SSIS0004` marker in the converted SQL (the deploy error points at it), or `ssis0004_not_migrated` | Resolve each unconverted Script Task with [resolve-scripts/SKILL.md](../resolve-scripts/SKILL.md), then redeploy (Step 5). |
 | dbt parse, compile, or execution error, including a deploy that failed with "the deployed dbt project does not build" (deploy builds an AI-First unit's models with no rows and names the first model that fails) | Repair the named model in the named dbt project (Step 2b decides whether it may be edited), then redeploy. |
+| `auditDbtQuality` failed `dbtQuality`: an error-level finding, or a column-contract finding (`SSC-EWI-DBTCOL0002` to `0006`) left on a `table` or `incremental` model | Repair the model as [dbt.md §3](../../../walkers/shared/fix-loop/dbt.md#3-repair) says (that card's walker calls do not apply here). Cast or collate a column to the converted table DDL's type; never edit the DDL. No deploy: the machine runs the audit again. |
 | Deploy/CREATE error on a `snowflakeSQL` target | Edit only the failing `snowflakeSQL` target. |
 | Comparison proves a converted-code defect | Repair the responsible canonical dbt or `snowflakeSQL` target. |
 | A wall-clock or nondeterministic column: listed in the unit's `clock_columns.json` (its `reasons` say `clock` or `nondeterministic: <element>`), written by a transform the platform table lists under `runtime.wall_clock_transforms` or `runtime.nondeterministic_transforms`, computed by an expression transform from one of its `runtime.wall_clock_functions` alone, or recorded by the seed as a load-time default (the YAML header says which) | Exclude it on that table entry with `source_columns: {mode: exclude, list: [...]}` (and `target_columns` when the target name differs); do not rewrite code. The ETL YAML has no `excluded_columns` key. Only columns on those lists may be excluded: a difference on any other column is a finding to classify, never a column to drop. |
@@ -122,7 +140,7 @@ this repair may do:
 |---|---|---|
 | 1, engine-translated | If a brief item for the model or its element has lane `conversion_emitter` or `conversion_ir`, conversion lost a fact it held: stop with `return-to-convert`, naming the element id, the brief item id and the evidence. No edit. Otherwise a minimal edit is allowed, recorded as `engine-defect` (Step 6a) and listed for filing. | A silent hand patch: the next convert overwrites it and the engine defect stays hidden for every customer. |
 | 2, engine model with a model-supplied payload (`SSC-AI-ASSISTED`) | The payload is the regenerable source (`<document>.ai.json` beside the source document), and this repair has no sanctioned writer for it. Edit the model, record it as `payload-hand-edit` with the payload correction that should be folded back. | Editing it as if it were model-authored, without naming the payload correction. |
-| 3, model-authored (`SSC-AI-AUTHORED`) | Edit the model. Keep the header and add `-- Repaired       : validateEtlRepair attempt <n>: <one line>`. Then the Gate B recheck in Step 5. | Skipping the recheck. |
+| 3, model-authored (`SSC-AI-AUTHORED`) | Edit the model. Keep the header and add `-- Repaired       : fixCode attempt <n>: <one line>`. Then the Gate B recheck in Step 5. | Skipping the recheck. |
 
 Reconvert discards tier-2 and tier-3 repairs: each is recorded (Step 6a) so it
 can be folded into conversion, and the report lists it.
@@ -162,15 +180,9 @@ For each affected dbt target:
 For an editable SQL target:
 
 1. Read the source context, the failed comparison, and the current target.
-2. Search applicable rules using the primary deploy error or first
-   difference.
-3. Apply matching regex-mode rules mechanically and record each application.
-   Skip AI-mode rules in this executor; semantic rewrites require an explicit
-   diagnosis rather than stabilize-flow approval.
-4. For a diagnosed conversion defect with no regex rule, make the smallest
-   faithful edit to the canonical SQL file. Preserve source comments and
-   provenance blocks.
-5. Never add a blanket `GETDATE` to `CURRENT_TIMESTAMP` rule. Treat genuine
+2. For a diagnosed conversion defect, make the smallest faithful edit to the
+   canonical SQL file. Preserve source comments and provenance blocks.
+3. Never add a blanket `GETDATE` to `CURRENT_TIMESTAMP` rewrite. Treat genuine
    wall-clock output as a comparison exclusion.
 
 If the failing part or model carries an EWI or AIM code, resolve its guide:
@@ -187,8 +199,8 @@ platform pack's own guide first when one exists. An engine code resolves to
 `{CODE}.md`; also look under `rule-engine/resolving-ewis/reference`. Do not
 create another reference tree or depend on an EWI MCP scan.
 
-No matching regex rule and no diagnosed code defect is a valid no-op,
-especially for a unit without SQL targets.
+No diagnosed code defect is a valid no-op, especially for a unit without SQL
+targets.
 
 Preserve task dependencies, suspension behavior, procedure signatures, dbt
 project references, tag boundaries, provenance comments, and unaffected SQL.
@@ -196,7 +208,7 @@ Do not comment out behavior or create stub tasks or procedures.
 
 ## Step 5: Verify the repair
 
-- YAML-only repair: re-run `scai test etl-validate` for the unit.
+- YAML-only repair, or a repair of an `auditDbtQuality` finding: no deploy.
 - Tier-2 or tier-3 model edited (AI-First): before deploy, re-run Gate B for the
   edited models over the project's converted tree, into a new bundle beside the
   conversion's:
@@ -213,29 +225,25 @@ Do not comment out behavior or create stub tasks or procedures.
   in the bundle). A failing recheck is `failed`: the edit does not do what the
   source element says, whatever a comparison shows. The repair is done only
   when the recheck **and** the re-validation both pass.
-- Converted-artifact repair with a connection and database: run
-  `scai code deploy --where "id = '<ETL_ID>'" -c "<CONNECTION>" -d "<DATABASE>" --etl-cross-package-placeholders`
-  for all repaired parts together (the flag lets a package linked to other packages
-  deploy on its own, as the `deploy` tool does on this flow). Do not hand-deploy
-  SQL or dbt objects.
-- Validation repair: after successful deploy, re-run
-  `scai test etl-validate` for the unit.
-- Environment failure: do not run comparison until the pre-flight succeeds.
+- Converted-artifact repair: run `deploy(where="id = '<ETL_ID>'")` for all
+  repaired parts together. Do not hand-deploy SQL or dbt objects: no
+  `snow dbt deploy`, no `CREATE TASK` or `EXECUTE DBT PROJECT`.
+- Never run `scai test etl-validate` yourself: after `fixCode` completes, the
+  machine arranges the inputs again and re-validates.
 
 ## Step 6a: Record the attempt
 
-Every dispatch is one attempt, whatever its outcome. The machine counts
-attempts at `extensions.tasks.validateEtlRepair.attempts` and allows two per
-unit (the project can change that in `plugin.yml`; never edit it from a
-repair); once they are used, a further failed validation stops for the user
-instead of dispatching this skill again. The count restarts when the unit's
-validation passes, the records do not: `<n>` is the next number with no
-`repair/attempt-<n>.json` yet.
+Every dispatch is one attempt, whatever its outcome. `<n>` is the next number
+with no `repair/attempt-<n>.json` yet.
+
+**Stop rule.** When the previous attempt's record names the same failure
+(same task, class and first difference or error) after its fix, do not try
+again: stop with `needs-user`, showing both failures and the diff.
 
 Before any write-back, write `<files.artifacts.path>/repair/attempt-<n>.json`:
 
 ```json
-{"unit": "<ETL_ID>", "attempt": <n>, "failure_class": "<codeStatus.validateEtlValidate.error>",
+{"unit": "<ETL_ID>", "attempt": <n>, "failure_class": "<the failed task's class>",
  "classification": "<the Step 2 row>", "root_cause": "<one sentence>",
  "action": "none | yaml | model | return-to-convert",
  "files": [{"path": "<project-relative>", "tier": 1, "layer": "engine-defect | payload-hand-edit | model-authored | yaml",
@@ -249,36 +257,24 @@ and append an entry to `<files.artifacts.path>/repair/fix-log.md` in the
 one row per changed file with its `fix-log-entry` comment. An attempt that
 changed nothing still gets its record: "no edit, because ..." is the result.
 
-## Step 6: Return validation to the machine
+## Step 6: Return to the machine
 
-After the repair is verified enough to return `ready-for-validation`, clear
-the failed comparison before completing repair:
+For `ready-for-validation` (the scoped deploy succeeded, or a YAML-only or
+dbt-quality fix needs none), run:
 
-1. Call `transition_status(status="reset", task="validateEtlValidate",
-   where="id = '<ETL_ID>'")`.
-2. Confirm `codeStatus.validateEtlValidate` is pending.
-3. Call `transition_status(status="advance", task="validateEtlRepair",
-   outcome="completed", where="id = '<ETL_ID>'")`.
-4. Confirm the response reports retryable `validateEtlValidate`. If it does
-   not, stop with `failed`; do not stamp or reset another task to force it.
+```text
+transition_status(status="advance", task="fixCode", outcome="completed", where="id = '<ETL_ID>'")
+```
 
-A repaired **deploy** failure has no validation stamp to reset: skip steps 1
-and 2, advance `validateEtlRepair` `completed` once the scoped deploy succeeds,
-then call `next_task`; the walk resumes at the first unfinished task (usually
-`validateEtlSeed`).
+The machine then retries the task that failed: `deploy`, `auditDbtQuality`,
+or, after a validation failure, `arrangeEtlData` and then `validateEtl`.
+Follow the advance result's `skillPath`. Do not reset or stamp any other task
+to force it. If the advance reads Terminal, report it. Never change `configure`
+scope or flow, or edit `.scai/config`, to make the retry appear.
 
-The completed transition returns the object to retryable
-`validateEtlValidate`. Never reverse these calls: a completed repair with a
-failed validation stamp would route straight back into repair. For
-`ready-for-deploy`, `not-applicable`, `needs-user`, `return-to-convert`, or
-`failed`, do not reset validation and do not complete repair; close the attempt
-with `transition_status(status="advance", task="validateEtlRepair",
-outcome="failed", where="id = '<ETL_ID>'")`, which counts it and stops the
-walk, and report the status.
-
-Do not reset `validateEtlRepair`. Its machine status is attempt-scoped to
-`codeStatus.validateEtlValidate`: each newer validation attempt automatically
-re-arms repair if that attempt fails.
+For `ready-for-deploy`, `not-applicable`, `needs-user`, `return-to-convert`
+or `failed`, do not complete `fixCode`. Report the status to the person, ask
+the one question that unblocks it, and leave `fixCode` started.
 
 ## Step 7: Report and stop
 
@@ -286,7 +282,8 @@ Return exactly one status:
 
 - `ready-for-deploy`: local dbt preflight or another local check passed, but
   live deploy was not run
-- `ready-for-validation`: scoped deploy completed for every targeted part
+- `ready-for-validation`: scoped deploy completed for every targeted part, or
+  the fix needed no deploy
 - `not-applicable`: the failure belongs to environment, seed/arrange, routing,
   or another non-repair surface
 - `needs-user`: a faithful repair requires missing intent or configuration

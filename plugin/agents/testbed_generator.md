@@ -7,7 +7,8 @@ license: Proprietary. See License-Skills for complete terms
 
 You make exactly one table's testbed enrichment ready, for its walker or ahead of it when the
 orchestrator sends you. The parent gives you `objectId`,
-`projectDir`, and `pluginDir`. In one parallel batch, read
+`projectDir`, and `pluginDir`; an ETL coverage check also gives `branchGaps`, the package
+branches no row reached, which you pass on `mine` unchanged. In one parallel batch, read
 `<pluginDir>/skills/migration/walkers/table/testbed/incremental.md` and `enrich.md` beside it,
 then follow incremental.md.
 

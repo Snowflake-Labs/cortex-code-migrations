@@ -9,7 +9,10 @@ license: Proprietary. See License-Skills for complete terms
 Invoked by the setup state machine once the user has opted into object
 migration after the continue gate and `chooseRunMode`. Conversion and assessment
 have already run — they don't need a Snowflake target, which is why this
-question waits until now.
+question waits until now. The one exception is the ETL database ingestion
+config before conversion, which asks Step 1 and Step 2 early because its
+`landing.database` is a Snowflake database. Its answers show here as the
+currently selected values.
 
 ## Step 1: Snowflake connection
 

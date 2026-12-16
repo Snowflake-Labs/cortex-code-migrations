@@ -1,6 +1,6 @@
 ---
 name: dbt-consolidation
-description: Collect one dbt consolidation choice before SSIS, Informatica and IBM DataStage dbt conversions. Consolidate SSIS projects and models by package, consolidate every SSIS package into one dbt project, consolidate Informatica projects and models by folder, consolidate every Informatica folder into one dbt project, consolidate DataStage jobs by DataStage project, or retain the per-Data-Flow/per-mapping/per-parallel-job layout. Supplies `--consolidate-dbt-projects` or, when only SSIS or only Informatica is on dbt, `--consolidate-as-single-dbt-project` for `scai code convert`. Load from `convert` or `code-conversion-only` only when ETL will emit dbt.
+description: "Collects the dbt project consolidation choice (by package, by folder, by DataStage project, or single project) before SSIS, Informatica or IBM DataStage dbt conversion."
 parent_skill: migration
 license: Proprietary. See License-Skills for complete terms
 ---

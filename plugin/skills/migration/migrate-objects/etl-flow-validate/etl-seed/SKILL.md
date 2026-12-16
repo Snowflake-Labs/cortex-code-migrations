@@ -1,13 +1,16 @@
 ---
 name: validate-etl-seed
-description: Seed the ETL test YAML and arrange both source and Snowflake data for the isolated validate flow.
+description: Interactive seedEtlTests on the ETL validate flow. Seed the ETL test YAML, review its comparison settings with the person, and advance.
 parent_skill: migrate-objects
 license: Proprietary. See License-Skills for complete terms
 ---
 
 # Validate-flow ETL Seed
 
-Generate the ETL test YAML for one deployed ETL code unit, fill its comparison settings, and arrange both sides before validation. This executor belongs only to `validateEtlSeed`; do not advance or modify the live `etlSeed` task.
+Generate the ETL test YAML for one deployed ETL code unit and confirm its comparison settings
+with the person. This is the interactive executor of `seedEtlTests`; a walker follows
+`walkers/etl/seed-tests.md` instead. Arranging the tables is the next task, `arrangeEtlData`.
+Do not advance or modify the stabilize flow's `etlSeed` task.
 
 ## Step 0: Resolve the unit
 
@@ -20,7 +23,9 @@ Read the registry entry and retain:
 | `source.platform`, else `extensions.sourcePlatform` | Source platform (`apacheHop` for Apache Hop, `pentaho` for Pentaho; either may be recorded only on the extension) |
 | `files.source.path` | Source definition filename |
 
-The machine enforces the `deploy` precondition.
+The machine enforces the preconditions: the unit is deployed, the procedures its parts EXECUTE
+pass `runTests`, and the packages they Execute pass `validateEtl`. When `next_task` names one of
+those as the blocker, finish it first; do not seed around it.
 
 ## Step 0b: Platforms without a native executor (Apache Hop, Pentaho, …)
 
@@ -134,7 +139,7 @@ Handle skips at their cause:
 | `UnknownFormat` / `PendingFormat` / `MixedFormat` | Finish conversion and deployment for routable parts. |
 | `NoArtifactsPath` | Correct the unit's conversion/deployment registration. |
 | `UnsupportedPlatform` | Configure the project `external_command` opt-in or treat the unit as out of scope. |
-| `NoExecutableEntryPoint` / `NoEligibleParts` (reason codes `no_executable_entry_point` / `no_eligible_parts`), on an Informatica mapping | A mapping runs only inside its workflow, and the workflow unit is seeded and validated, so the mapping is validated through its workflow. Finish it as excluded and name the covering workflow in the reason. A walker (no `transition_status`): `walk(action="done", task="validateEtlSeed", outcome="excluded", reason="validated through <workflow id>")`. The Main: `transition_status(status='advance', task='validateEtlSeed', outcome='excluded', reason='validated through <workflow id>', where="id = '{ETL_ID}'")`. Without a covering workflow, treat `NoEligibleParts` as unfinished conversion or deployment. |
+| `NoExecutableEntryPoint` / `NoEligibleParts` (reason codes `no_executable_entry_point` / `no_eligible_parts`), on an Informatica mapping | A mapping runs only inside its workflow, and the workflow unit is seeded and validated, so the mapping is validated through its workflow. Finish it as excluded and name the covering workflow in the reason. Run `transition_status(status='advance', task='seedEtlTests', outcome='excluded', reason='validated through <workflow id>', where="id = '{ETL_ID}'")`; the unit's walk ends there. Without a covering workflow, treat `NoEligibleParts` as unfinished conversion or deployment. |
 
 ## Step 2: Review comparison settings
 
@@ -160,96 +165,29 @@ If a compared column holds a wall-clock value the seed did not exclude (a `GETDA
 the converted unit does not declare), tell the user which column it is and that the comparison
 will report it as different; do not add the exclusion yourself.
 
-## Step 3: Arrange both sides
+## Step 3: Confirm and advance
 
-Identify read tables and write sinks from CUR dependencies and `comparison.tables`.
-
-For read tables:
-
-1. Compare source and Snowflake row counts.
-2. Require matching, non-zero counts.
-3. When the source already has rows, load them with `migrate_data` on the **table** code units
-   (the machine's `migrateData` task for those tables). Never copy source rows into Snowflake by
-   hand (`INSERT ... VALUES` built from a source query). If `migrate_data` reports the project as
-   schema-only or needs data-migration infrastructure that is not set up, stop and tell the user
-   the read tables cannot be loaded yet.
-4. Only if the source is empty, insert identical deterministic literals on both sides.
-
-For the Workload 4 example:
-
-```sql
--- SQL Server: scai query -q '...' -s <source_connection>
-INSERT INTO dbo.Employees (EmployeeID, FirstName, LastName, Email, Department, HireDate, IsActive)
-VALUES (1, 'Ada', 'Lovelace', 'ada@example.com', 'Eng', '2020-01-01', 1);
-
-INSERT INTO dbo.Tasks (TaskID, Title, Description, AssigneeID, Priority, Status, CreatedAt, DueDate, CompletedAt)
-VALUES (1, 'Sample', NULL, 1, 'Medium', 'Open', '2020-01-02', NULL, NULL);
-
--- Snowflake: snow sql -c <snowflake_connection> -q '...'
-INSERT INTO "EMPLOYEES" ("EMPLOYEEID", "FIRSTNAME", "LASTNAME", "EMAIL", "DEPARTMENT", "HIREDATE", "ISACTIVE")
-VALUES (1, 'Ada', 'Lovelace', 'ada@example.com', 'Eng', '2020-01-01', 1);
-
-INSERT INTO "TASKS" ("TASKID", "TITLE", "DESCRIPTION", "ASSIGNEEID", "PRIORITY", "STATUS", "CREATEDAT", "DUEDATE", "COMPLETEDAT")
-VALUES (1, 'Sample', NULL, 1, 'Medium', 'Open', '2020-01-02', NULL, NULL);
-```
-
-For write sinks (a `sink: none` unit has none to empty, so arrange only its read tables), the
-seeded entry says how the unit writes it. An entry with `target_prestate: source` is a sink whose
-run **keeps its existing rows**: the unit appends to it, updates, merges or deletes its rows,
-inserts only the keys it does not find, or empties it only when it has rows to write (Hop Table
-output without truncate or with truncate-only-when-rows, Insert/update, Update, Delete,
-Synchronize after merge, Dimension lookup/update, Combination lookup/update). Every other sink
-is replaced on each run.
-
-Replace sink (no `target_prestate`):
-
-1. `TRUNCATE` the Snowflake sink. A sink that is a Dynamic Table (`SSC-FDM-SSIS0032`) cannot be truncated or seeded: skip it here and in the empty-sink check, since the unit's run refreshes it from its sources.
-2. Leave the source sink empty: read its count with `query_source` (read-only). If it has rows,
-   stop and ask the user to empty it; scai never writes the source database. A testbed project's
-   `AIMSBX_TB_*` catalog is the exception: it is the project's own, and an earlier validation's run
-   left its rows there. Reset the sink to its generated rows with
-   `setup_sandbox(mode="load_only", where="id = '<sink table id>'")`, then read the count again.
-   Never empty it by SQL.
-3. Never call `migrate_data` for a sink.
-
-Sink with `target_prestate: source`: empty and write neither side. The source sink holds the
-rows the user's pipeline starts from; read its count and show it. Before each run
-`scai test etl-validate` overwrites the target sink with those rows, so both pipelines start
-equal. Never `TRUNCATE`, `INSERT`, `MERGE` or `UPDATE` such a sink by hand. An empty source
-sink only tests what the unit writes into an empty table: say so to the user.
-
-When the source side is an `external_command` launcher whose pipeline reads and writes a
-**Snowflake** database (Apache Hop on Workload 4), both sides are Snowflake: run every statement
-with `snow sql -c <snowflake_connection>`, qualified by the bound database. `migrate_data` does not
-apply (there is no source database connector), so make the read tables equal with
-`INSERT INTO <target_db>.DBO.TASKS SELECT * FROM <source_db>.DBO.TASKS` after a `TRUNCATE` of the
-**target** read table, and `TRUNCATE` a replace sink on **both** databases. A sink with
-`target_prestate: source` is the user's own table: leave it on both databases. The source read
-table is the pipeline's live input: read its count, and never `TRUNCATE` it or insert literals into
-it. The literal-insert rule above is only for an empty source.
-
-Never arrange SQL Server only, and never use MCP `query_source` for DML. Stop when read counts differ, either read side is empty, or a replace Snowflake sink is non-empty. Clock columns are the seed's exclusions (Step 2), not a code rewrite. Surface PARTIAL coverage without failing the stamp.
-
-## Step 4: Confirm and advance
-
-Show the user:
+Show the person:
 
 - seeded table pairs, or that the unit is seeded `sink: none`;
 - keys and exclusions;
-- source and Snowflake read counts;
-- empty sink checks, and each in-place sink's source row count.
+- any wall-clock column the comparison will report as different.
 
-Only after the YAML contains non-empty `comparison.tables` or declares `comparison.sink: none`, arrangement is confirmed, and the user accepts the settings in a reply — their message in a later turn, never your own conclusion that the settings look right, run:
+When `scai test seed` fails or skips the unit for a reason the table above cannot clear, report
+the exact reason and offer to `escalate` it; do not hand-write the YAML.
+
+Only after the YAML contains non-empty `comparison.tables` or declares `comparison.sink: none`,
+and the person accepts the settings in a reply (their message in a later turn, never your own
+conclusion that the settings look right), run:
 
 ```text
-transition_status(status="advance", task="validateEtlSeed", outcome="completed", where="id = '{ETL_ID}'")
+transition_status(status="advance", task="seedEtlTests", outcome="completed", where="id = '{ETL_ID}'")
 ```
 
-Until then, end your turn on the question and leave `validateEtlSeed` started.
+Until then, end your turn on the question and leave `seedEtlTests` started.
 
-The machine then routes to `validateEtlValidate`. Read its skill (the advance result's
-`skillPath`) and follow it from its Step 1 pre-flight (`--check-env`); do not jump straight to
-the comparison. It takes `{PLATFORM_ID}` from `source.platform`; a unit with none (Apache Hop)
-uses the Step 0 platform (`apacheHop`).
+The machine then routes to `arrangeEtlData`. Read its skill (the advance result's `skillPath`)
+and follow it.
 
-For Informatica, collect unresolved `pmcmd_path`, service, and domain values without writing credentials into committed configuration. Verify them with `scai test etl-validate --platform {PLATFORM_ID} --check-env` before advancing.
+For Informatica, collect unresolved `pmcmd_path`, service, and domain values without writing
+credentials into committed configuration. `validateEtl`'s pre-flight (`--check-env`) verifies them.

@@ -1,6 +1,6 @@
 ---
 name: etl-validate
-description: Run scai test etl-validate to compare live ETL pipeline output (SSIS/Informatica natively, any platform via an external_command opt-in) against the converted Snowflake output. When the validate flow dispatches validateEtlValidate, the CLI stamps codeStatus.validateEtlValidate — confirm that stamp, then transition_status advance so TASK_EVENTS get an advanced row (do not invent green/red from narration). With no dispatched task, run the CLI and report its summary; call no transition_status.
+description: Run scai test etl-validate to compare live ETL pipeline output (SSIS/Informatica natively, any platform via an external_command opt-in) against the converted Snowflake output. When the validate flow dispatches validateEtl, the CLI stamps codeStatus.validateEtlValidate — confirm that stamp, then transition_status advance so TASK_EVENTS get an advanced row (do not invent green/red from narration). With no dispatched task, run the CLI and report its summary; call no transition_status.
 parent_skill: migrate-etl
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -9,11 +9,11 @@ license: Proprietary. See License-Skills for complete terms
 
 Runs `scai test etl-validate --platform <platform>` against a single ETL code unit, verifying that the original source package and its Snowflake equivalent produce identical output. Requires the ETL unit to be **deployed** and a **test YAML** to exist for it.
 
-This skill is the executor for `validateEtlValidate`; the stabilize route has no validation task, so on it no task dispatches this skill. The machine chooses the task and its preconditions; confirm only that task's stamp. Do not write the legacy `codeStatus.etlValidate` field.
+This skill is the interactive executor for `validateEtl` on `etl_flow: validate` (a walker follows `walkers/etl/validate.md`); the stabilize route has no validation task, so on it no task dispatches this skill. The machine chooses the task and its preconditions; confirm only that task's stamp. Do not write the legacy `codeStatus.etlValidate` field.
 
-**Standalone (no dispatched task).** On the stabilize route, or when a user asks to compare an already-deployed unit, nothing dispatched this skill. Confirm `cloudStatus.deployment` reads completed and a test YAML exists, run the CLI (Steps 1-2), and report the result from its summary. Skip Step 0a and call no `transition_status` in Step 3 or Step 5: there is no task to advance, and advancing `validateEtlValidate` would route a failure into `validateEtlRepair`, an edge the stabilize route does not have. A failed comparison is reported to the user, not repaired.
+**Standalone (no dispatched task).** Only off the validate flow does nothing dispatch this skill: on the stabilize route, or for a deployed unit the validate flow never seeded. A unit whose `extensions.tasks.seedEtlTests` reads completed is on the validate flow and its task is `validateEtl`, even when a user asks for the comparison directly: run Step 0a and Step 3 as for a dispatch. Standalone, confirm `cloudStatus.deployment` reads completed and a test YAML exists, run the CLI (Steps 1-2), and report the result from its summary. Skip Step 0a and call no `transition_status` in Step 3 or Step 5: there is no task to advance, and advancing `validateEtl` would route a failure into the fix loop, which the stabilize route does not enter from here. A failed comparison is reported to the user, not repaired.
 
-**Deploy, the test YAML, and connections are all enforced by the state machine, not this skill.** Each dispatched task has deterministic preconditions: `deploy` (the unit is deployed to Snowflake), `artifactExists` on `etl-test/*.y*ml` (a `kind: etl` test YAML — `.yml` or `.yaml`, from the seed task for that flow or hand-authored — is present under the unit's artifacts dir), and `configureExtractionSource` + `configureSandboxProfile`. The executor only dispatches this skill once all hold, so it is safe to run standalone: the machine will not dispatch it against an undeployed unit, one with no test YAML, or an unconfigured session. `scai test etl-validate` reads the connection details from the project's `settings/test_config.yaml`; named-connection overrides can be passed with `-c` / `-s`.
+**Deploy, the test YAML, and connections are all enforced by the state machine, not this skill.** Each dispatched task has deterministic preconditions: `deploy` (the unit is deployed to Snowflake), `artifactExists` on `etl-test/*.y*ml` (a `kind: etl` test YAML — `.yml` or `.yaml`, from `seedEtlTests` or hand-authored — is present under the unit's artifacts dir), and `configureExtractionSource` + `configureSandboxProfile`. The executor only dispatches this skill once all hold, so it is safe to run standalone: the machine will not dispatch it against an undeployed unit, one with no test YAML, or an unconfigured session. `scai test etl-validate` reads the connection details from the project's `settings/test_config.yaml`; named-connection overrides can be passed with `-c` / `-s`.
 
 ## Step 0: Resolve Unit
 
@@ -27,10 +27,10 @@ Read the registry entry (the executor passes `object_id`; if entered by name, lo
 ## Step 0a: Record skill start
 
 ```
-transition_status(status="started", task="{TASK}", where="id = '{ETL_ID}'")
+transition_status(status="started", task="validateEtl", where="id = '{ETL_ID}'")
 ```
 
-`{TASK}` is the dispatched task (`validateEtlValidate`); with none dispatched, skip this step (see Standalone above). Do this once at entry. Finish with `transition_status` in Step 3 after the CLI stamp is confirmed.
+With no task dispatched, skip this step (see Standalone above). Do this once at entry. Finish with `transition_status` in Step 3 after the CLI stamp is confirmed.
 
 ## Step 0b: Platforms Without a Built-in Executor
 
@@ -111,7 +111,7 @@ longer writes a `service`/`domain` per seeded unit — both are project-wide, so
 the `informatica:` section of `.scai/settings/test_config.yaml` — and this check resolves that
 section through the same resolver the real run uses, once per seeded unit, so a leftover
 `TODO_INFA_*` sentinel or an unset `${VAR}` is caught here instead of reaching `pmcmd` as a
-literal. It reports the offending files. Fix it by filling the section (see `etl-seed` Step 3b),
+literal. It reports the offending files. Fix it by filling the `informatica:` section,
 or, for a project whose workflows span more than one Integration Service, by setting `service:` /
 `domain:` under that unit's `pipeline.source`.
 
@@ -149,15 +149,11 @@ The command streams per-package results. Watch for the summary line reporting th
 
 Run it once per dispatch, as written: no `--json`, no `| tail` / `| head`. The streamed output is
 the only per-table record of the comparison (`--json` keeps just the summary line), and every run
-executes both pipelines again and appends to their sinks. Never re-run to read the result. A
-`validateEtlRepair` that changed code or the test YAML resets this task, and the machine dispatches
-it again: that run is the repair's verification and is the one run of the new dispatch.
+executes both pipelines again and appends to their sinks. Never re-run to read the result. After
+a fix (`fixCode`) the machine arranges the inputs again (`arrangeEtlData`) and dispatches this task
+again: that run is the fix's verification and is the one run of the new dispatch. So does a `validateEtlCoverage` pass that regenerated the package's read tables: that run is its revalidation.
 
-**The CLI owns the registry stamp.** On each unit it actually ran, `scai test etl-validate` writes the field for this dispatch:
-
-| Dispatch | Registry field |
-|---|---|
-| `validateEtlValidate` | `codeStatus.validateEtlValidate` |
+**The CLI owns the registry stamp.** On each unit it actually ran, `scai test etl-validate` writes `codeStatus.validateEtlValidate` (the field keeps the name of the task `validateEtl` replaced):
 
 | CLI outcome | Registry stamp |
 |---|---|
@@ -167,21 +163,21 @@ it again: that run is the repair's verification and is the one run of the new di
 | Refused before running (token left after binding, absent table) | `{ status: "failed", error: "UNRESOLVED_BINDING_TOKEN" \| "DEPENDENT_TABLE_MISSING" }` |
 | Skipped (no ETL test YAML) | *no stamp* — field stays pending |
 
-The class is the CLI's verdict on *what* failed, and it decides what happens next: only
-`comparison` goes to `validateEtlRepair`; every other class stops with its reason, because the
-converted code was not shown to be wrong.
+The class is the CLI's verdict on *what* failed, and it decides what happens next: `comparison`
+and `sql` enter the fix loop (`applyRules`, then `fixCode`); every other class stops with its
+reason, because the converted code was not shown to be wrong.
 
-An SSIS source run whose error message contains `expected_failure.message` on the package source is a designed outcome. The runner marks that source branch successful and continues the comparison. When the comparison passes, the registry stamp is `completed`. Leave that package on the completed path. Do not send it to repair, and do not stop with `needs-user`.
+An SSIS source run whose error message contains `expected_failure.message` on the package source is a designed outcome. The runner marks that source branch successful and continues the comparison. When the comparison passes, the registry stamp is `completed`. Leave that package on the completed path. Do not send it to the fix loop, and do not stop with `needs-user`.
 
 ## Step 3: Confirm stamp, then advance
 
-**Do not** invent a green or red outcome from narration. Re-read the unit via `query_registry` / `migration_status` and confirm the dispatched field matches the CLI summary. Then call `transition_status` so `TASK_EVENTS` get an `advanced` row (the CLI stamp alone is Path B — silent for the event log). `{TASK}` is the dispatched task (`validateEtlValidate`):
+**Do not** invent a green or red outcome from narration. Re-read the unit via `query_registry` / `migration_status` and confirm the dispatched field matches the CLI summary. Then call `transition_status` so `TASK_EVENTS` get an `advanced` row (the CLI stamp alone is Path B — silent for the event log):
 
-- All packages passed → registry should read `completed`. The machine owns any successor. Then:
-  `transition_status(status="advance", task="{TASK}", outcome="completed", where="id = '{ETL_ID}'")`
+- All packages passed → registry should read `completed`. The machine owns any successor (`validateEtlCoverage`, dispatched only when the package's testbed branch report names a branch no row reached). Then:
+  `transition_status(status="advance", task="validateEtl", outcome="completed", where="id = '{ETL_ID}'")`
 - One or more packages failed → registry should read `failed` with the CLI's `error` class (table above). Surface the failed package names, the class, and the row-level differences or the `details` evidence, then advance **without** an `error` — the stamped class is kept and routes the walk:
-  `transition_status(status="advance", task="{TASK}", outcome="failed", where="id = '{ETL_ID}'")`
-  Never pass a different `error` (`sql` included); for `validateEtlValidate` the server refuses to replace the CLI's class. For a class other than `comparison`, the response names the stop and its next step; relay it and stop. Do not start a repair yourself. A walker, which has no `transition_status`, reports a `validateEtlValidate` failure with `walk(action="done", failed="stamped", reason=…)`, which keeps the CLI's class. A `done` without `failed` is refused while the stamp reads failed: nothing was validated.
+  `transition_status(status="advance", task="validateEtl", outcome="failed", where="id = '{ETL_ID}'")`
+  Never pass a different `error` (`sql` included); the server refuses to replace the CLI's class. For `comparison`, the machine routes to `applyRules`: follow the advance result's `skillPath`. For any other class, the response names the stop and its next step; relay it and stop. Do not fix code yourself in this skill, and never reset `validateEtl` after a failure: the fix loop's retry arranges and validates again.
 
 If the CLI exited non-zero but the stamp is missing (registry write failed), say so explicitly and do **not** advance green — ask the user to re-run or investigate the registry write error.
 
@@ -193,24 +189,24 @@ To skip live validation, disable the task at the project level in `.scai/config/
 
 ```yaml
 tasks:
-  validateEtlValidate:
+  validateEtl:
     enabled: false
 ```
 
-Do this only when the user asked to skip live validation; never to get past a comparison that failed or cannot run. A disabled task reads as **excluded**, not validated, so the validate flow reaches its terminal state without running the comparison and every unit shows as excluded. This is **project-wide** — it disables `validateEtlValidate` for every ETL unit. Per-unit exclusion is not supported: writing `codeStatus.validateEtlValidate=excluded` on a single entry reads back as *completed*, not excluded. For one unit that cannot be compared, use Step 5: it stays unvalidated unless a person answers.
+Do this only when the user asked to skip live validation; never to get past a comparison that failed or cannot run. A disabled task reads as **excluded**, not validated, so the validate flow reaches its terminal state without running the comparison and every unit shows as excluded. This is **project-wide** — it disables `validateEtl` for every ETL unit. Per-unit exclusion is not supported: writing `codeStatus.validateEtlValidate=excluded` on a single entry reads back as *completed*, not excluded. For one unit that cannot be compared, use Step 5: it stays unvalidated unless a person answers.
 
 ## Step 5: Nothing can be compared for this unit
 
 When no comparison can ever run for one unit (the seed derived no source-to-target pair, every
 sink is outside Snowflake, the package only launches a host process), it is **not validated**, not
-passed. Never close `{TASK}` with a note and `done` that says so: the stamp would read completed.
+passed. Never close `validateEtl` with a note and `done` that says so: the stamp would read completed.
 Escalate instead, offering `unvalidated` in the asks:
 
-`transition_status(status="escalate", task="{TASK}", where="id = '{ETL_ID}'", reason="<why nothing can be compared>", asks=[...])`
+`transition_status(status="escalate", task="validateEtl", where="id = '{ETL_ID}'", reason="<why nothing can be compared>", asks=[...])`
 
 Only a person answers `unvalidated` (an autonomous parent may relay their words). The answer
-records `extensions.testing.unvalidated`, the walk passes `{TASK}` over, and every count shows the
+records `extensions.testing.unvalidated`, the walk passes `validateEtl` over, and every count shows the
 unit as unvalidated, never validated. Guidance that says to record a unit as NOT VALIDATED is
 relayed as `resolution="unvalidated"`, not `guidance`.
 
-Standalone, with no `{TASK}`, there is nothing to escalate: tell the user the unit cannot be compared and why, and leave it unvalidated.
+Standalone, with no dispatched task, there is nothing to escalate: tell the user the unit cannot be compared and why, and leave it unvalidated.

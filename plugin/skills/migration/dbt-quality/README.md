@@ -1,10 +1,10 @@
 # dbt-quality
 
 dbt-quality checks dbt projects for Snowflake readiness, including dbt projects that SnowConvert
-produced. It reads the project files, reports findings against 139 rules, and writes a JSON report
+produced. It reads the project files, reports findings against 146 active rules, and writes a JSON report
 and an HTML report. The rules cover project structure, vars and parameters, hooks, incremental
 loads, macros, SQL, materialization, tests, documentation, column contracts against scai DDL, and
-conversion debt. `scai dbt-quality rules` lists every rule.
+conversion debt. `scai dbt-quality rules` lists active rules; `rules --all` also lists deprecated rules.
 
 dbt-quality ships with scai. In a migration project the agent runs it through the migration MCP's
 `dbt_quality_audit` tool; everywhere else you run `scai dbt-quality`. Both use the same analyzer, so
@@ -26,9 +26,11 @@ Read these before you rely on a result.
   read every file that your user can read, and the caller chooses which directory to audit and where
   to write reports. dbt-quality does not sandbox those choices.
 - **Writes happen only when you ask.** `scai dbt-quality annotate`, `repair` and `fix-columns` preview a diff by
-  default. `annotate --write` and `fix-columns --write` need a clean Git tree. In a migration project,
+  default. `annotate --write`, `fix-columns --write` and `repair --apply` refuse when a dbt file has
+  uncommitted changes (see [The write guard](#the-write-guard)). In a migration project,
   the agent's `dbt_quality_audit` writes markers into the converted models, as SnowConvert
-  writes its EWIs, and records every change in `.scai/dbt-quality/changes.diff`.
+  writes its EWIs, skips each model with uncommitted changes, and records every change in
+  `summary.changes` of `.scai/dbt-quality/DbtQualityFindings.json`.
 - **Marker syntax.** SQL annotations use Jinja comments; YAML and Python retain hash comments to
   keep those files valid. Annotation refreshes selected live findings, removes obsolete selected
   markers, and leaves unselected markers unchanged. Non-UTF-8 files are skipped for annotation;
@@ -67,18 +69,41 @@ Snowflake credentials.
 ### From the command line
 
 ```bash
-# JSON on stdout; no report files and no project edits.
-scai dbt-quality audit /path/to/dbt-project --stdout --quiet
+# Write DbtQualityReport.<ts>.html and DbtQualityFindings.<ts>.json to ./reports and print level 0.
+scai dbt-quality audit /path/to/dbt-project -o ./reports
 
-# Save JSON and HTML outside the project. Create the folder first.
-mkdir -p ./reports
-scai dbt-quality audit /path/to/dbt-project --out ./reports/findings.json --html ./reports/report.html
+# Then one rule's findings (level 1), then one finding's full record (level 2).
+scai dbt-quality findings -o ./reports SSC-EWI-DBTCOL0002
+scai dbt-quality findings -o ./reports SSC-EWI-DBTCOL0002:7f3a9c21e04b
 ```
 
 To find collisions between projects (duplicate models and sources, copied macros, conflicting
 vars), audit the **folder that contains all the projects**. An audit of one project cannot see the
-others. Without `--out` or `--stdout`, `audit` writes `dbt-audit-suggestions.json` into the audited
-folder (in a migration project, into the migration root); it writes HTML only with `--html`. The JSON is compact; add `--pretty` for indented JSON.
+others. `-o` names the output folder. In a migration project, `audit` without `-o` writes to the
+project's `reports/`; outside one, `-o` is required. Every run writes a new timestamped pair
+(`<ts>` is `YYYYMMDD.HHMMSS`, UTC) and never edits a model. Each run also keeps the latest result,
+the same bytes as its JSON, in `DbtQualityFindings.json`: in `.scai/dbt-quality/` in a migration
+project, else in `.dbt-quality/` at the audit root. `audit` and `lint` reuse it: an unchanged estate
+is not audited again, and an edit re-runs only the rules of the projects it changed.
+
+`audit` prints level 0 on stdout: the two paths, the totals by level, and one `rule_id count effort` line
+per rule (effort `low`, `medium`, `high`, or `unknown` for a rule with no remediation group). `findings [<rule_id>|<finding_id>]` reads the latest result (with `-o <folder>`, the
+newest findings JSON there) and never audits; outside a migration project, run it at the audit
+root or below. With no selector it prints level 0; a rule ID prints level 1, the rule's title and
+level and one `id file:line` line per finding (`--limit`, `--offset`, `--file <path>`); a finding ID
+prints level 2, the finding's record with its rule and remediation. `--json` prints each level as
+JSON. The JSON holds every finding at every level: `--min-level` and `--category` filter what
+`audit` prints. After a project file changes, is deleted or is added, or a repair applies,
+`findings` fails until `audit` runs again.
+
+Each finding has an `id`, `<rule_id>:<12 hex>`. It hashes the project, the file, an anchor (the
+matched source text with markers blanked, or for YAML the model and column the finding names and
+its message) and an occurrence index, never a line number, so a marker or a line shift keeps it.
+The findings JSON has one record per line: every suggestion, remediation entry, project, `rules`
+entry and `suppressed` entry. A line search for `"rule_id":"<code>"` returns that rule's findings
+and remediation entry; a search for the bare code can also return other rules whose text names it.
+A search for one `id` returns its one line. Do not read the whole
+file, or `lint --format json` on a whole project, into an agent's context.
 
 ### Scope inside a migration project
 
@@ -106,27 +131,31 @@ The HTML report shows a Registry tile. Stderr prints a `Registry: ...` line when
 
 In a migration project, the migration MCP's `dbt_quality_audit` tool runs one audit over every dbt
 project the registry lists and the converted table DDL. It takes its inputs from the project. It
-audits, writes a marker above each warning, error and deploy-blocking finding, and writes to
-`.scai/dbt-quality/`:
+audits, writes a marker above each warning, error and deploy-blocking finding, and writes:
 
-| File                         | Contents                                                     |
-| ---------------------------- | ------------------------------------------------------------ |
-| `dbt-audit-suggestions.json` | The full report, as `scai dbt-quality audit --out` writes it |
-| `dbt-audit-report.html`      | The HTML report                                              |
-| `findings.jsonl`             | One active finding per line, every location                  |
-| `changes.diff`               | Every marker the run wrote, when it wrote any                |
+| File                                       | Contents                                                |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `reports/DbtQualityReport.<ts>.html`       | The HTML report                                         |
+| `reports/DbtQualityFindings.<ts>.json`     | The full report, one record per line, as `audit` writes |
+| `.scai/dbt-quality/DbtQualityFindings.json` | The latest result, the same bytes as the newest `reports/` JSON, with the cache and every marker the run wrote (`summary.changes`) |
 
-An unchanged estate is not audited again. The migration workflow's `auditDbtQuality` task calls the
+It returns level 0: the paths, `totals`, `rules`, the findings per rule ID, and `effort`, each
+rule's effort (`low`, `medium`, `high`, or `unknown`). The
+`dbt_quality_findings` tool returns levels 0, 1 and 2 from the latest result, as the CLI
+`findings` prints them. The CLI and the tool share the latest result: an unchanged estate is not
+audited again, unless the last audit skipped markers, and an edit re-runs only the rules of the projects it changed. The `delta` compares
+with the newest earlier `DbtQualityFindings.<ts>.json` in `reports/`. The migration workflow's `auditDbtQuality` task calls the
 tool with its units and stamps them; the next run removes the markers of fixed findings.
 
 ## CLI quick start
 
 | Command                                  | Use                                                                                                                                                                                                |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scai dbt-quality audit <root>`          | Full audit: JSON report, and HTML with `--html <file>`. `--category`, `--min-level`, `--ddl`, `--fail-on-error`, `--quiet`, `--stdout`, `--out`, `--estate`, `--no-group`, `--pretty`, `--timings` |
+| `scai dbt-quality audit <root>`          | Full audit: the HTML report and the findings JSON in one folder; prints level 0. `-o <folder>`, `--category`, `--min-level`, `--ddl`, `--fail-on-error`, `--quiet`, `--estate`, `--no-group`, `--include-models`, `--column-csv`, `--timings` |
+| `scai dbt-quality findings [<rule_id>\|<finding_id>]` | Level 0, 1 or 2 of the latest result; never audits. `-o <folder>` (the newest findings JSON there), `--limit`, `--offset`, `--file <path>`, `--json` |
 | `scai dbt-quality lint <root>`           | One line per finding, for editors and CI. `--format text\|json`, `--min-level`, `--strict`, `--ddl`                                                                                                |
-| `scai dbt-quality validate <file>`       | Model-scoped rules on one `.sql` or `.py` model. `--strict`                                                                                                                                        |
-| `scai dbt-quality rules`                 | The rule list. `--code <code>` prints one rule; `--format json\|markdown`                                                                                                                          |
+| `scai dbt-quality validate <file>`       | Model-scoped rules on one `.sql` or `.py` model, or the findings located in one `.yml`/`.yaml` file of a project (parse errors fail). `--strict`                                                    |
+| `scai dbt-quality rules`                 | Active rules; `--all` includes deprecated rules. `--code <code>` prints one rule; `--format json\|markdown`                                                                                         |
 | `scai dbt-quality annotate <root>`       | Marker diff; `--write`, `--remove`, `--rule <code>`, `--allow-dirty`                                                                                                                               |
 | `scai dbt-quality fix-columns <root>`     | Preview column casts against DDL. `--ddl`, `--select <glob>`, `--write`, `--allow-dirty`, `--format text\|json`                                                                                         |
 | `scai dbt-quality setup-tasks [project]` | VS Code tasks for the Problems panel                                                                                                                                                               |
@@ -134,9 +163,11 @@ tool with its units and stamps them; the next run removes the markers of fixed f
 `audit --timings` prints the time of each phase to stderr. `--timings=rules` also prints the 10 slowest
 rules. Use them to report a slow audit.
 
-`validate` runs only the rules that need one model. Project- and estate-wide rules are listed as
-skipped, so a clean `validate` result does not mean the project passes. `validate` also returns
-success for a file that is not a discovered model, such as a missing path or a file outside the
+On a model file, `validate` runs only the rules that need one model. Project- and estate-wide rules
+are listed as skipped, so a clean `validate` result does not mean the project passes. On a `.yml`
+or `.yaml` file it audits that file's project (not the estate) and reports the findings located in
+the file; a file that does not parse exits 1. `validate` also returns success for a `.sql` or `.py`
+file that is not a discovered model, such as a missing path or a file outside the
 project's model paths, so check the path when it reports nothing.
 
 ## Read the HTML report
@@ -167,9 +198,49 @@ permanently* with a reason. A decision on a rule or a message group covers every
 and replaces the decisions inside it; a later decision on a group or a file inside it overrides it
 for that part. The browser keeps
 decisions in local storage for that audit folder, so they survive a re-audit in the same browser.
-*Export decisions* downloads `dbt-quality-decisions.json` with one entry per decided finding; an
-*Ignore permanently* entry includes the waiver comment to add. The report never writes project
-files. You or your agent apply the decisions, review the diff, run your dbt checks, and audit again.
+
+*Save decisions* downloads `DbtQualityDecisions.<YYYYMMDD.HHMMSS>.json`, named with the timestamp
+of the audit run that wrote the report. It holds `report_generated` and one item per decided finding,
+each on its own line, so a line search for a rule code finds that rule's decisions. An *Ignore
+permanently* item includes the reason and the waiver comment. Move the file into the `reports/`
+folder of the migration project: the next `scai dbt-quality audit` there loads the newest one, and
+prints its path. With `-o <folder>`, the audit looks in that folder instead. `--decisions <file>` loads a given file; `--no-decisions` loads none. A file that
+is not JSON or has no `decisions` array stops the audit with exit code 2, also one it loaded by
+itself (`--no-decisions` audits without it); an item with an unknown
+`decision`, or without `rule_id`, `file` or `message`, is skipped with a warning.
+
+The audit matches each item to a current finding by project, rule, file and message (a portfolio
+group's without its project count, so it keeps its decision when a project joins or leaves), so a
+decision survives edits above it. The saved line only tells identical findings in one file apart
+(same rule and message): they pair by saved line plus the line shift that the file's other decided
+findings show, else by closest line. When nothing else in the file is decided, or the edit falls
+between two identical findings, a decision can move to its twin; check those after large edits. The
+audit embeds the result in the JSON (`decisions`, and a `decision` state on each finding an item
+matches, waived ones included; column (COL) findings take none) and in the HTML report. The report
+takes the embedded decisions over the browser's on its first open, when it is newer than every
+report whose decisions this browser took before; a return to a report, or a first open of an older
+one, keeps the browser's.
+A finding without an item is `undecided`, also when other findings of its rule are decided. An item
+whose finding is gone is `resolved`; an item of a replaced or unknown rule is `orphaned`. The report
+lists both under *Decisions without a current finding*, and the next save keeps them as they were.
+*Load decisions* reads a saved file into the report in the browser, after asking to replace the
+decisions it holds. `apply` and `ignore_once` change no count, level or exit code. The report
+never writes project files and never uploads the decisions file.
+
+Loading a decisions file is the approval for its *Ignore permanently* items: the audit writes one
+`ignore:` entry with `ids: [<finding id>]` and `managed_by: decisions` for each one, between two
+`# dbt-quality decisions` comment lines in `.dbt-quality.yml` (created when the project has none),
+then audits again, so those findings show as suppressed. A grouped portfolio finding gets one entry
+per site, kept also when `--no-group` or `group_threshold: 0` shows the sites one by one, and
+shows as one suppressed group; the same finding in projects added later shows once per
+project. When the config sits above the audited folder, each entry also records that folder as
+`root:`, and waives only in audits of that folder: a sibling project inheriting the same config
+keeps its findings until its own review. It removes a managed entry when its item
+changes to another decision, has no current finding, or leaves the file, and prints one line such as
+`.dbt-quality.yml: 3 waivers added, 2 removed`. Your own entries, keys and comments stay as they are,
+and a finding one of your waivers already covers gets no managed entry. When `.dbt-quality.yml` has
+uncommitted changes the audit refuses and names the file; `--allow-dirty` writes anyway. With
+`--category` or `--min-level`, the audit does not update the file.
 
 The report is a fixed static viewer. It embeds its data and runs one local script, pinned by hash.
 It loads nothing from the network, so it also opens where network access is blocked.
@@ -178,9 +249,10 @@ page shows a notice only. A preview pane or a sandbox that blocks scripts may no
 
 **Before you share a report, review it.** It contains file paths and finding evidence. By default it
 does not contain whole model files. `--include-models` adds the text of
-discovered SQL and Python models, up to 256 KiB a file, 4 MiB in total, and 100 files. It never
+discovered SQL and Python models, up to 256 KiB a file, 4 MiB in total, and 500 files. It never
 adds profiles or configuration files. Each file in the Findings section then has a **Source**
-button that shows the model with the finding lines marked. Sharing such a report shares that source
+button that shows the file as `annotate --write` would leave it, with the marker of each finding
+marked. Making the report changes no file. Sharing such a report shares that source
 code.
 
 ## Mark findings in the files, safely
@@ -201,9 +273,9 @@ that only reports a SnowConvert marker gets no second marker.
 
 1. Audit, and read the evidence for the findings you plan to fix.
 2. Preview: `scai dbt-quality annotate <root>`. Review the diff.
-3. Commit or stash your changes, then write: `scai dbt-quality annotate <root> --write`. It refuses when the Git
-   tree, or a nested repository, has uncommitted changes; the report files do not count.
-   `--allow-dirty` skips that check; use it only on purpose.
+3. Commit or stash your changes to the dbt files, then write: `scai dbt-quality annotate <root> --write`.
+   It follows [the write guard](#the-write-guard): it refuses and lists the dbt files with uncommitted
+   changes. `--allow-dirty` allows the ones this run does not edit; use it only on purpose.
 4. Fix the code under each marker. `scai dbt-quality rules --code <code>` explains the rule and its
    remediation.
 5. Run your dbt build and tests, audit again, and run `annotate` again: it removes the markers of
@@ -211,6 +283,35 @@ that only reports a SnowConvert marker gets no second marker.
    between, removal restores the original bytes; it does not undo your code changes.
 
 `--rule <code>` limits annotation to some rules.
+
+### The write guard
+
+`annotate --write`, `annotate --remove --write`, `fix-columns --write`, `repair --apply` and the
+agent's audit and repair tools share one check before they write. It looks at the dbt files of each
+project under the root, also in Git repositories nested in it:
+
+- the `.sql`, `.yml` and `.yaml` files under the folders `dbt_project.yml` declares (`model-paths`,
+  `macro-paths`, `seed-paths`, `snapshot-paths`, `test-paths`, `analysis-paths`, or their defaults),
+  and `dbt_project.yml` itself; the installed packages (`packages-install-path`, default
+  `dbt_packages/`) are left out;
+- every file the run edits, creates, renames or removes.
+
+A modified, staged or untracked file among them has uncommitted changes. When the run edits such a
+file, the write refuses, also with `--allow-dirty`. When it does not, the write refuses unless you
+pass `--allow-dirty` (`allow_dirty` in the agent's repair tool). The message lists each of these
+files and marks the ones the run edits. Changes to other files, such as `README.md`, a `.csv` seed,
+`logs/` or the report files, never block. A preview never blocks. Outside a Git repository a write
+refuses unless you pass `--allow-dirty`; `repair --apply` runs `git init` instead, and still checks
+the repositories nested in it. A repository whose status Git cannot read (a broken `.git` entry,
+nested or at the root) refuses every write, also with `--allow-dirty`. The check does not look
+inside dot folders, the default `exclude_dirs` (`dbt_packages`, `target`, `node_modules`, `.venv`,
+...) or a project's `target-path` and `packages-install-path`: a package installed from Git is not
+a nested repository, and its changes never block.
+
+The agent's `dbt_quality_audit` has no `allow_dirty`: it skips each model with uncommitted changes,
+writes markers into the others, and lists the skipped files as `markersSkipped`. When a repository
+cannot be read, it skips only the models under it and lists it in `markersUncheckedRepos` (`.` for
+the project's own repository).
 
 ## Repair findings
 
@@ -250,13 +351,27 @@ commit. In MCP, preview with `apply: false`, show the summary and diff, obtain a
 using the exact returned `plan_id` and unchanged scope/options. Changed inputs or evidence require
 a new dry run and review.
 
-Apply defaults to the offline `parse` gate, comparing baseline and repaired model relations.
-`--verify compile` adds compilation of changed models and their dependants; an introspecting model
-may need a warehouse connection. `--verify none` skips dbt, not repair self-checks: choose it only
-explicitly, never as an automatic fallback. Missing dbt returns installation choices without
-installing anything. Failed post-write gates retain staged edits, reports and a literal,
-Git-root-anchored recovery command. No recovery command runs automatically. Passing gates trigger
-an offline audit delta, which is not proof of full SQL or data correctness.
+Apply defaults to the offline `parse` gate, comparing baseline and repaired model relations;
+`--verify compile` and `--verify none` choose another gate (see [Troubleshooting](#troubleshooting)).
+Passing gates trigger an offline audit delta, which is not proof of full SQL or data correctness.
+
+### Repair all findings
+
+Ask the agent to fix all findings and it runs a loop: the shipped repairs first (`safe`, then the
+review repairs), a fresh audit, then `dbt_quality_engineer` subagents for what remains. The
+agent picks each worker's model from the rule's effort:
+
+- Missing model, source and column descriptions run on `auto-efficient`. The agent asks first
+  whether you have a data dictionary (a file, or a Snowflake table or view). When a connection is
+  available, the worker samples up to 20 rows per model.
+- Low-effort findings and primary-key tests run on `auto-efficient`.
+- Medium-effort findings run on `auto`.
+- High-effort changes run on `auto-intelligent`; cross-unit changes come back as questions.
+
+When `auto-efficient` or `auto-intelligent` is not available, the call runs again on `auto`. You
+review every edit a worker makes. Workers run only `dbt parse` and `dbt ls`, each with its own
+`--target-path` and `--log-path` in the project and `--no-send-anonymous-usage-stats`; the agent runs `dbt compile`, `dbt deps`, `dbt build` and `dbt test` only after
+you approve. At most 4 workers run at a time, and the loop ends with a fresh audit and its `delta`.
 
 The legacy column fixer remains `scai dbt-quality fix-columns`: preview its diff, get approval,
 then use `--write`. It neither stages files nor runs dbt verification. Test changes with your dbt
@@ -275,12 +390,12 @@ scai dbt-quality lint /path/to/dbt-project --ddl /path/to/scai-project
 
 A cast can fail or change values at run time, so run your dbt build and tests after a repair.
 
-An audit with DDL and `--html` also writes `column_issues.csv` next to the HTML report, with one
+An audit with DDL also writes `column_issues.csv` next to the HTML report, with one
 row per column finding: `project, model, file, line, column, model_type, ddl_type, rule, kind, message`.
 `model_type` is the cast type in the model, and is empty when the model has no cast. `kind` is
 `missing_cast` (a column with no outer cast, rule COL0008) or `type_differs` (a cast to another type,
-rule COL0005). `--column-csv <path>` writes it elsewhere, and writes it without `--html` too.
-`dbt_quality_audit` writes it into `.scai/dbt-quality/`.
+rule COL0005). `--column-csv <path>` writes it elsewhere. `dbt_quality_audit` writes it into the
+project's `reports/`.
 
 Without a catalog, dbt-quality knows a column type only from an outer `CAST`, `TRY_CAST`, or `::`.
 COL0008 reports columns with no cast once per model, at information level; the JSON holds one entry
@@ -313,7 +428,11 @@ group_threshold: 25            # 0 turns portfolio grouping off
 ignore:
   - paths: ["models/legacy/*"]
     rules: [SSC-EWI-DBTSQL0006]
+  - ids: ["SSC-EWI-DBTSQL0007:7f3a9c21e04b"]   # one finding, by its `id` in the findings JSON
 ```
+
+An `ignore:` entry with `ids` waives only the findings with those IDs, and keeps waiving them when
+lines move, because an ID holds no line number; its `paths` and `rules` are not read.
 
 Two keys keep the report readable on a large estate. With `converter_markers: count`, the markers
 that SnowConvert wrote (`SSC-EWI-*`, `SSC-FDM-*`, `!!!RESOLVE EWI!!!`) that sit entirely inside a SQL
@@ -328,7 +447,8 @@ When the same rule and message fire in more than `group_threshold` projects, the
 once, as a `portfolio` finding that lists its projects. A grouped entry has `count` (the findings it
 stands for) and `sites` (`{file, line}` for each one). `summary.counts` counts entries;
 `summary.findings_total` counts the findings behind them. `--no-group` turns grouping off for one
-run. `annotate`, `lint`, and `findings.jsonl` always see every location.
+run. `annotate` and `lint` always see every location; each site of a grouped entry keeps the `id`
+of its finding.
 
 ### Skipped folders
 
@@ -338,14 +458,21 @@ These keys control which folders the audit skips:
 exclude_dirs: [vendor]        # folder names to skip, added to the defaults
 exclude_dirs_replace: false   # true: use only your exclude_dirs
 exclude_paths: ["legacy/**"]  # gitignore-style globs, relative to this file's folder
-include_backups: false        # true: also audit **/stabilization/original/**
+include_backups: false        # true: also audit the backup folders below
 ```
 
 - The default `exclude_dirs` are `target`, `dbt_packages`, `logs`, `node_modules`, `build`, `dist`,
   `bin`, `obj`, and similar. Your `exclude_dirs` adds to them. Set `exclude_dirs_replace: true` to
   replace them.
-- `exclude_paths` defaults to `**/stabilization/original/**`, the backups that the ETL stabilization
-  skill writes. Your globs add to it. `include_backups: true` removes that default.
+- `exclude_paths` defaults to the backup folders: `**/stabilization/original/**`, which the ETL
+  stabilization skill writes, and the backups scai writes, any folder named for its time
+  (`yyyyMMdd.HHmmss`, for example `20261117.162842`) below a scai project, and `artifacts/` directly
+  inside the scai project root. A nested `models/artifacts/` folder remains source, not a backup.
+  Your globs add to them. `include_backups: true` removes these defaults.
+  Timestamp detection checks ancestors up to the filesystem root, including above the audit
+  root. A stray `.scai/config/project.yml` in your home or monorepo directory therefore skips
+  timestamp folders in unrelated descendant dbt projects without a warning. Remove the stray
+  project file or set `include_backups: true` to include those folders.
 - A `.dbtignore` file (`.gitignore` syntax) in any folder under the audit root skips what it matches.
 - A registry target under a skipped folder (for example a Visual Studio `obj/` copy) is skipped, not
   a gap. Skipped folders appear on the `Scope:` line and in the JSON as `inputs.skipped`.
@@ -396,7 +523,7 @@ Install scai on the CI runner, then run:
 ```bash
 scai dbt-quality lint /path/to/dbt-project --strict
 # Or keep a report and gate on errors:
-scai dbt-quality audit /path/to/dbt-project --stdout --quiet --fail-on-error > findings.json
+scai dbt-quality audit /path/to/dbt-project -o ./dbt-quality-report --quiet --fail-on-error
 ```
 
 | Command                 | Exits 1 when                                                                                |
@@ -410,8 +537,10 @@ scai dbt-quality audit /path/to/dbt-project --stdout --quiet --fail-on-error > f
 
 `repair` exits **0** for listing, nothing to do, or a successful apply; **1** for a dry run with
 edits or renames; and **2** for any error, including failed verification gates. `--allow-dirty`
-permits unrelated changes only: apply refuses untracked targets and targets or rename sources
-with existing staged or unstaged user changes, so recovery cannot discard those files or edits.
+allows only dirty dbt files that the repair does not edit (see [The write guard](#the-write-guard)):
+apply refuses untracked targets, untracked rename or removal sources (Git holds no copy to restore),
+and targets, created files or rename sources and destinations with existing staged or unstaged user
+changes, so recovery cannot discard those files or edits.
 
 Warnings never fail these gates. Without `--strict` or `--fail-on-error`, a run with findings still
 succeeds.
@@ -428,10 +557,11 @@ succeeds.
 | An expected finding is missing                         | Search for `dbt-quality: ignore` and `noqa`, and check `ignore` and `disabled_rules` in `.dbt-quality.yml`. Look in the Suppressed view of the report. |
 | `scai dbt-quality --version` shows an unexpected build | The output is `dbt-quality <version> (<commit>)`. Update scai.                                                                                         |
 | The report shows only a notice                         | The browser, preview pane, or sandbox blocks scripts. Open the HTML file directly in a browser.                                                        |
+| A repair gate fails or cannot run dbt                  | Missing dbt returns installation choices and installs nothing. `--verify compile` compiles changed models and their dependants and may need a warehouse connection. `--verify none` skips dbt, not repair self-checks: choose it only explicitly. A failed post-write gate keeps the staged edits, reports and a Git-root-anchored recovery command, which never runs automatically. |
 
 ## More
 
-- `scai dbt-quality rules`: every rule, its tier, and its level.
+- `scai dbt-quality rules`: active rules, their tiers and levels; `--all` includes deprecated rules.
 - [dbt-quality skill](SKILL.md): how the agent runs dbt-quality and when it stops for your approval.
 - `scai dbt-quality rules --code <code>`: one
   rule's full description, remediation, and examples.

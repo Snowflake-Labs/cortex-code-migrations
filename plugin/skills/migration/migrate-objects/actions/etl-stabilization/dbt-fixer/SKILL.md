@@ -1,9 +1,7 @@
 ---
 name: dbt-fixer
 parent_skill: etl-stabilization
-description: >
-  Fix dbt models via iterative compile-fix loop. Scoped to dbt projects assigned
-  to the current phase. Use when the stabilization skill invokes dbt fixing.
+description: "Fixes the current phase's dbt models in a compile-fix loop. Loaded by etl-stabilization for dbt fixing."
 license: Proprietary. See License-Skills for complete terms
 ---
 
@@ -68,7 +66,7 @@ After user confirms, work through failing nodes. For each node:
 
 ### Step 2.2: Analyze and Fix
 
-Analyze the error. Before a manual fix of a dbt-quality finding, read its rule (`scai dbt-quality rules --code <rule_id>`) and check its `repair` metadata. When a repair exists, follow the reviewed repair step in `../../../../dbt-quality/SKILL.md`; otherwise use its marker loop and apply a manual fix. Keep the verification below. Follow these rules:
+Analyze the error. Before a manual fix of a dbt-quality finding, read its rule (`scai dbt-quality rules --code <rule_id>`) and check its `repair` metadata. When a repair exists, follow the reviewed repair flow in `../../../../dbt-quality/repair/SKILL.md`; otherwise use its marker loop (Step 6 there) and apply a manual fix. Keep the verification below. Follow these rules:
 
 **Snowflake SQL Rules:**
 - Use Snowflake SQL dialect exclusively
