@@ -8,6 +8,10 @@
     <EngineBin Condition="'$(EngineBin)' == ''">$(AIFIRST_ENGINE_BIN)</EngineBin>
     <EngineBin Condition="'$(EngineBin)' != ''">$([MSBuild]::EnsureTrailingSlash('$(EngineBin)'))</EngineBin>
     <UseEnginePackages Condition="'$(EngineBin)' == ''">true</UseEnginePackages>
+    <!-- Engine assemblies referenced by path are missing from a generated deps.json, and the host
+         then never loads SQLitePCLRaw.batteries_v2 (SQLite is never initialized). Without deps.json
+         it probes beside the executable, as the producer does (see ../CallableMigrator.csproj). -->
+    <GenerateDependencyFile Condition="'$(UseEnginePackages)' != 'true'">false</GenerateDependencyFile>
     <ProducerAssembly Condition="'$(AIFIRST_PRODUCER_ASSEMBLY)' != ''">$(AIFIRST_PRODUCER_ASSEMBLY)</ProducerAssembly>
     <ProducerAssembly Condition="'$(ProducerAssembly)' == ''">../bin/Debug/net10.0/aifirst-migrate.dll</ProducerAssembly>
     <!-- Same engine packages and version as the producer (see ../CallableMigrator.csproj). -->

@@ -121,7 +121,7 @@ A procedure that only reads some converted databases (shared lookup data, too la
 testing_reference_databases: [adp, viewpoint]
 ```
 
-Each one needs an entry on both sides of `.scai/bindings/database-bindings.yaml`, which names the shared database it reads. A procedure sandbox binds the token to that database instead of copying it: no database, schema or table is created, cloned, seeded, restored or dropped there, and the sandbox's write guards refuse SQL that changes it. Setup refuses an object that deploys into a reference database itself, or whose reference shares a database with one it copies. A test case whose procedure writes a reference database fails with `procedure writes reference catalog <X>; it needs private isolation`: leave that database out of the list for it.
+Each one needs an entry on both sides of `.scai/bindings/database-bindings.yaml`, which names the shared database it reads. A procedure sandbox binds the token to that database instead of copying it: no database, schema or table is created, cloned, seeded, restored or dropped there, and the sandbox's write guards refuse SQL that changes it. Setup refuses an object that deploys into a reference database itself, or whose reference shares a database with one it copies; it also refuses an ETL package that writes one, through its parts or a procedure it calls. A test case whose procedure writes a reference database fails with `procedure writes reference catalog <X>; it needs private isolation`: leave that database out of the list for it.
 
 ## Testing without CREATE DATABASE
 
@@ -170,10 +170,13 @@ When `scai test capture` later fails with `permission denied on EXECUTE` or `SEL
 ```sql
 GRANT EXECUTE ON SCHEMA::<SCHEMA> TO <LOGIN>;
 GRANT SELECT  ON SCHEMA::<SCHEMA> TO <LOGIN>;
--- Snapshot isolation is used to capture DML deltas atomically:
-ALTER DATABASE <DB> SET ALLOW_SNAPSHOT_ISOLATION ON;
-ALTER DATABASE <DB> SET READ_COMMITTED_SNAPSHOT ON WITH NO_WAIT;
+-- A procedure that issues its own COMMIT is isolated by copying each table it
+-- writes to <table>__SCAI_BKP_<hash> and restoring it after capture:
+GRANT CREATE TABLE TO <LOGIN>;
+GRANT ALTER, INSERT, UPDATE, DELETE ON SCHEMA::<SCHEMA> TO <LOGIN>;
 ```
+
+Any other procedure runs in a transaction that is rolled back after capture, which needs nothing extra. No database option (`ALLOW_SNAPSHOT_ISOLATION`, `READ_COMMITTED_SNAPSHOT`) is used. `replay_configuration.use_snapshot_isolation: true` in `.scai/settings/test_config.yaml` opts into database snapshots instead: capture creates `<DB>__SCAI_SNAP` (`CREATE DATABASE … AS SNAPSHOT OF <DB>`) and restores `<DB>` from it, so the login needs `CREATE DATABASE` and the right to `RESTORE` `<DB>` (by default `sysadmin`, `dbcreator`, or the database owner). Not on Express edition.
 
 ### Redshift
 

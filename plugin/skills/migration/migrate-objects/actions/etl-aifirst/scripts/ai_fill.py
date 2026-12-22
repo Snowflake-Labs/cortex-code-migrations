@@ -78,6 +78,8 @@ import re
 import sys
 from pathlib import Path
 
+from source_sql import add_missing_select_items, is_null_item, select_items
+
 MARKER = "SSC-AI-AUTHORED"
 # Split, for the reason `issues/detect.py` splits the same two strings: a gate counts these
 # markers across the whole output tree, so a script that reads them must not be a file that
@@ -86,7 +88,7 @@ BLOCKING_MARKER = "!!!RESOLVE" + " EWI!!!"
 PRODUCER_SENTINEL = "__PRODUCER_EXPRESSION" + "_NOT_CONVERTED__"
 
 
-def is_degraded(sql: str) -> bool:
+def is_degraded(sql: str, null_projection: bool = False) -> bool:
     """True when the engine's own output for this model is unusable.
 
     Three signals, all taken from the artifact rather than from the run: a blocking EWI, the
@@ -102,10 +104,10 @@ def is_degraded(sql: str) -> bool:
     carrying "a marker that stops it from being used". Two stages of one pipeline disagreeing
     about one file, and the one holding the replacement was the one that said it was fine.
     """
-    return degradation_signal(sql) is not None
+    return degradation_signal(sql, null_projection) is not None
 
 
-def degradation_signal(sql: str) -> str | None:
+def degradation_signal(sql: str, null_projection: bool = False) -> str | None:
     """WHICH signal fired, in words, or None. The stamp names it rather than guessing.
 
     The provenance header used to assert it had replaced "a blocking EWI or no projected
@@ -120,6 +122,12 @@ def degradation_signal(sql: str) -> str | None:
                            re.S | re.M | re.I):
         if not body.strip():
             return "a SELECT that projects nothing"
+        # Opt-in per platform table (`null_projection_is_degraded`): a list whose every item is a
+        # NULL value, typed or not, keeps the column names and none of the values. Off by default,
+        # so a platform whose all-NULL projection is intended keeps its verdict.
+        items = select_items(body)
+        if null_projection and items and all(is_null_item(i) for i in items):
+            return "a SELECT that projects only NULL literals"
     # A trailing bare SELECT or FROM with nothing after it at all.
     tail = sql.rstrip().rsplit("\n", 1)[-1].strip().upper()
     if tail in ("SELECT", "FROM"):
@@ -127,7 +135,7 @@ def degradation_signal(sql: str) -> str | None:
     return None
 
 
-def _count_needed(models: list[Path]) -> int:
+def _count_needed(models: list[Path], null_projection: bool = False) -> int:
     """Models that are not a clean engine result: still degraded and unauthored, or
     already SSC-AI-AUTHORED (authored is UNVERIFIED, never clean, so it stays counted
     rather than dropping out the moment a fill stamps the marker -- see the module
@@ -138,9 +146,93 @@ def _count_needed(models: list[Path]) -> int:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        if MARKER in text or is_degraded(text):
+        if MARKER in text or is_degraded(text, null_projection):
             n += 1
     return n
+
+
+def _unmapped_columns(out_root: Path) -> dict[str, list[dict]]:
+    """Per model, the target columns the producer recorded as unmapped (`unmapped_target_columns.json`).
+
+    Empty when no unit wrote one: the rule is opt-in per platform table, and a tree without the file
+    has no such column to hold a model-authored mart to."""
+    wanted: dict[str, list[dict]] = {}
+    for artifact in sorted(out_root.rglob("unmapped_target_columns.json")):
+        try:
+            tables = json.loads(artifact.read_text(encoding="utf-8")).get("tables") or []
+        except (OSError, ValueError):
+            continue
+        for table in tables:
+            if table.get("model") and table.get("columns"):
+                wanted.setdefault(table["model"], []).extend(table["columns"])
+    return wanted
+
+
+# ODI lookup NO_MATCH_ROWS (promoted to `NoMatchRows`): NO_ROW drops an unmatched driver row, an inner
+# join. Enforced here after tier 3, not in the prompt: the model wrote LEFT JOIN for 23 of 24 lookups
+# despite the stated property, loading NULL keys where ODI loads no row.
+NO_MATCH_INNER = {"NO_ROW"}
+_LEFT_JOIN = re.compile(r"\bLEFT\s+(?:OUTER\s+)?JOIN\b", re.I)
+
+
+def _code_only(sql: str) -> str:
+    """`sql` with comments and quoted text blanked, so a match position is a real keyword."""
+    out, i, n = list(sql), 0, len(sql)
+    while i < n:
+        two = sql[i:i + 2]
+        if two == "--":
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+        elif two == "/*":
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+        elif sql[i] in "'\"":
+            q, j = sql[i], i + 1
+            while j < n and sql[j] != q:
+                j += 1
+            j = min(j + 1, n)
+        else:
+            i += 1
+            continue
+        for k in range(i, j):
+            if out[k] != "\n":
+                out[k] = " "
+        i = j
+    return "".join(out)
+
+
+def inner_join_for_no_match(sql: str) -> tuple[str, str | None]:
+    """(sql, None) with the lookup's one LEFT [OUTER] JOIN written as INNER JOIN.
+
+    Returns the SQL unchanged with None when it has no LEFT join (the model already wrote the
+    inner join). More than one LEFT join does not say which is the lookup's, so the SQL is left as
+    it is and the reason is returned."""
+    hits = list(_LEFT_JOIN.finditer(_code_only(sql)))
+    if not hits:
+        return sql, None
+    if len(hits) > 1:
+        return sql, f"it has {len(hits)} LEFT joins and the rule cannot tell which is the lookup's"
+    m = hits[0]
+    return sql[:m.start()] + "INNER JOIN" + sql[m.end():], None
+
+
+def _resolve_alias(candidates: list, sql: str) -> tuple[str | None, str | None]:
+    """(model name, None) for a sidecar key, or (None, reason) when it names no single model.
+
+    A node-id key, and a name that occurs once, have exactly one candidate. A name that repeats
+    reaches here only from a sidecar written before the producer keyed repeated names by node
+    id. Such an entry was written for ONE of those models, and its SQL says which: it refs the
+    sibling models of its own scope (`<scope>__<element>`). Exactly one candidate whose scope
+    the SQL refs is that model; anything else is reported, not guessed."""
+    if len(candidates) <= 1:
+        return (candidates[0] if candidates else None), None
+    refs = re.findall(r"ref\(\s*['\"]([^'\"]+)['\"]\s*\)", sql or "")
+    scoped = [mn for mn in candidates if "__" in str(mn)
+              and any(f"{str(mn).rsplit('__', 1)[0]}__" in r for r in refs)]
+    if len(scoped) == 1:
+        return scoped[0], None
+    return None, (f"name repeats across {len(candidates)} models and the SQL refs "
+                  f"{'none' if not scoped else len(scoped)} of their scopes")
 
 
 def _emit_verdict(needed: int, filled: int, skipped: str | None = None) -> None:
@@ -156,7 +248,12 @@ def main(argv: list[str]) -> int:
     ir_path, sidecar_path, out_root = Path(argv[1]), Path(argv[2]), Path(argv[3])
 
     models = list(out_root.rglob("*.sql"))
-    needed = _count_needed(models)
+    try:
+        null_projection = json.loads(ir_path.read_text(encoding="utf-8")).get(
+            "null_projection_is_degraded") is True
+    except (OSError, ValueError):
+        null_projection = False
+    needed = _count_needed(models, null_projection)
 
     if not sidecar_path.is_file():
         print("   ai-fill: no sidecar for this document — nothing to fill")
@@ -174,23 +271,36 @@ def main(argv: list[str]) -> int:
     # Alteryx entry even though the producer had matched it to this exact node by node.id.
     # Keep all three exact aliases: stable raw node identity first, then the two historical
     # display aliases. Values are only model names; an alias never changes which file wins.
+
+    # A repeated name is not an identity: ODI component names repeat across mappings. The producer
+    # keys such an entry by node id; a name naming several models goes through `_resolve_alias`
+    # below, never insertion order: a last-wins map leaves placeholders.
     by_name = {}
+    element_by_model = {node.get("modelName"): node.get("element") or {} for node in nodes}
     for node in nodes:
         model_name = node.get("modelName")
         element = node.get("element") or {}
         for alias in (node.get("id"), element.get("Name"), model_name):
             if alias not in (None, ""):
-                by_name[str(alias)] = model_name
+                hits = by_name.setdefault(str(alias), [])
+                if model_name not in hits:
+                    hits.append(model_name)
 
     filled, skipped_intact, no_target = [], [], []
+    # Unmapped target columns after tier 3: the producer selects them as typed NULLs, but a
+    # model-authored mart omits them and the deploy fails on the insert list. Restored here,
+    # from the producer's record of those columns.
+    unmapped = _unmapped_columns(out_root)
+    unmapped_added, unmapped_unresolved = [], []
+    inner_written, inner_unresolved = [], []
 
     for el_name, entry in sidecar.items():
         sql = entry.get("ModelSql")
         if not sql:
             continue
-        model_name = by_name.get(el_name)
+        model_name, why = _resolve_alias(by_name.get(el_name) or [], sql)
         if not model_name:
-            no_target.append(el_name)
+            no_target.append(el_name if why is None else f"{el_name} ({why})")
             continue
         # Match on the emitter's model name, allowing the layer prefixes it adds.
         hits = [m for m in models
@@ -204,7 +314,7 @@ def main(argv: list[str]) -> int:
             existing = path.read_text(encoding="utf-8")
             if MARKER in existing:
                 continue
-            signal = degradation_signal(existing)
+            signal = degradation_signal(existing, null_projection)
             if signal is None:
                 # TIER 1 WON. Leave it alone and say so.
                 skipped_intact.append(path.name)
@@ -242,7 +352,26 @@ def main(argv: list[str]) -> int:
                 f"-- Verification   : NONE. Not compiled, not executed, and not compared against\n"
                 f"--                  source behaviour by this stage. Review before use.\n"
                 f"-- Replaced       : an engine model carrying {signal}.\n")
-            path.write_text(header + sql + "\n", encoding="utf-8")
+            body = sql
+            no_match = element_by_model.get(model_name, {}).get("NoMatchRows")
+            if no_match in NO_MATCH_INNER:
+                rewritten, why = inner_join_for_no_match(body)
+                if why:
+                    inner_unresolved.append(
+                        f"{path.stem} states NO_MATCH_ROWS={no_match}, an inner join, and {why}")
+                elif rewritten != body:
+                    body = rewritten
+                    inner_written.append(path.stem)
+                    header += (f"-- Join type      : NO_MATCH_ROWS={no_match} drops a driver row with no lookup\n"
+                               f"--                  match, so the model's LEFT JOIN is written as INNER JOIN.\n")
+            if path.stem in unmapped:
+                body, added, why = add_missing_select_items(body, unmapped[path.stem])
+                if why:
+                    unmapped_unresolved.append(
+                        f"{path.stem} is model-authored and does not project the unmapped target "
+                        f"column(s) {', '.join(c['name'] for c in unmapped[path.stem])}; {why}")
+                unmapped_added.extend(f"{path.stem}.{name}" for name in added)
+            path.write_text(header + body + "\n", encoding="utf-8")
             filled.append(path.name)
 
     if filled:
@@ -260,6 +389,16 @@ def main(argv: list[str]) -> int:
     if not (filled or skipped_intact or no_target):
         print("   ai-fill: sidecar carries no ModelSql — nothing to fill")
     _emit_verdict(needed, filled=len(filled))
+    if inner_written:
+        print(f"   ai-fill: wrote {len(inner_written)} NO_MATCH_ROWS=NO_ROW lookup(s) as INNER JOIN: "
+              + ", ".join(sorted(inner_written)))
+    for note in inner_unresolved:
+        print(f"   ai-fill: WARNING {note}")
+    if unmapped:
+        for note in unmapped_unresolved:
+            print(f"   ai-fill: WARNING {note}")
+        # Second grep target for the driver, beside the verdict line; unresolved>0 raises degraded.
+        print(f"   unmapped  : added={len(unmapped_added)} unresolved={len(unmapped_unresolved)}")
     return 0
 
 

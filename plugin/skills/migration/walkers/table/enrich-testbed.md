@@ -15,7 +15,7 @@ pluginDir: <pluginDir>
 | Helper `result` | Do |
 |---|---|
 | `done` | `walk(action="done")`. |
-| `busy` | Return `partial`. Another call holds this table, a helper sent ahead of you is still enriching it, or the testbed's locks stayed busy for the whole call. Do not enrich the table yourself. |
+| `busy` | Return `partial`. Another call holds this table, a helper sent ahead of you is still enriching it, the testbed's locks stayed busy for the whole call, or it waits on an FK parent that has not converted (now in its `dependsOn`). Do not enrich the table yourself. |
 | `escalate` | `walk(action="escalate")` with the helper's `reason` and `asks`, then return `stuck`. |
 
 The CSV is generated later, by `deployCommonSandbox`'s `walk_run(op="source")`.

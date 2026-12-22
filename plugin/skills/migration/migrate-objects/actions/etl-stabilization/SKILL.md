@@ -3,13 +3,13 @@ name: etl-stabilization
 parent_skill: migrate-etl
 description: >
   Phase-based orchestrator for fixing SnowConvert ETL conversion gaps in
-  ETL-to-Snowflake migrations (SSIS, Informatica, and other platforms).
+  ETL-to-Snowflake migrations (SSIS, Informatica, IBM DataStage, and other platforms).
   Analyzes units holistically, creates a ROADMAP with test strategies,
   and executes fixes through phased TDD with cross-phase learning.
-  Use when user says "fix ETL unit", "fix SSIS conversion", "fix Informatica conversion",
+  Use when user says "fix ETL unit", "fix SSIS conversion", "fix Informatica conversion", "fix DataStage conversion",
   "resume ETL fixing", "run next phase", or when processing a converted ETL unit folder
   containing orchestration SQL, optional dbt sub-projects, and the original
-  source definition file (e.g., DTSX for SSIS, XML for Informatica). Do NOT
+  source definition file (e.g., DTSX for SSIS, XML for Informatica, DSX for DataStage). Do NOT
   use for non-ETL migrations or greenfield dbt projects.
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -248,7 +248,7 @@ Ask the user for:
 
 ### Step 1b: Detect Platform
 
-1. **Auto-detect from file extension**: `.dtsx` → `ssis`, `.yxmd` → `alteryx`, `.item` → `talend`, `.xml` → ask user to confirm platform. These slugs are internal routing data: when you ask or tell the user, never name an ETL platform other than SSIS, Informatica PowerCenter, Apache Hop and Pentaho, unless the user named it
+1. **Auto-detect from file extension**: `.dtsx` → `ssis`, `.yxmd` → `alteryx`, `.item` → `talend`, `.dsx` → `datastage`, `.xml` → ask user to confirm platform. These slugs are internal routing data: when you ask or tell the user, never name an ETL platform other than SSIS, Informatica PowerCenter, IBM DataStage, Apache Hop and Pentaho, unless the user named it
 2. **If ambiguous**, ask the user which platform via `ask_user_question`
 3. **Fallback rule**: if no platform was named by the user or established from an original source file (omitted/ambiguous), or a named platform has no `{SKILL_DIR}/platforms/{PLATFORM_ID}/` directory, set `{PLATFORM_ID}` = `unsupported` instead of proceeding with a missing pack. A remediation brief's `platform` field describes where its findings originated; it is **not** source-platform evidence and must not override this fallback. Never pass that field to `scan_unit.py --platform`. Never carry a null or made-up platform into Step 2 — `scan_unit.py` re-derives and records this same fallback independently.
 4. **Read the platform profile** from `{SKILL_DIR}/platforms/{PLATFORM_ID}/platform-profile.md`

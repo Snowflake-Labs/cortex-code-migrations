@@ -32,6 +32,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import docmodel
+
 from . import docprobe
 
 # Markers this framework READS from the artifact but must never WRITE into it: a
@@ -855,6 +857,241 @@ def detect_parameter_file_stage(run: RunInputs) -> list[Finding]:
         detector="parameter_file_stage")]
 
 
+def detect_dropped_option_groups_disagree(run: RunInputs) -> list[Finding]:
+    """A write-mode option the document states on some option groups of a component and not on
+    others of the same kind: the flag is left unset and the output appends."""
+    try:
+        doc = docmodel.parse(run.table, run.doc_path)
+    except Exception:
+        return []
+    found = []
+    for line, tag, attr, groups, key in getattr(doc, "ambiguous_child_any", []):
+        found.append(Finding(
+            proposal={
+                "category": "SHAPE", "construct": "option:write-mode",
+                "reason": "option-groups-disagree-defaulted-to-append",
+                "title": "Load option dropped: write mode defaulted to append",
+                "text": "Element '{element}' states its load options in more than one "
+                        "option group, and the groups do not agree on whether the target is "
+                        "emptied before the load. No group was chosen, so the write mode is "
+                        "not carried and the generated model appends to its target. {detail}",
+                "impact": "output-incorrect",
+                "distinguisher": "the document states the option, on some groups only; a "
+                                 "reviewer picks the group that applies, rather than "
+                                 "supplying a value the document lacks.",
+            },
+            element=key.rsplit("\\", 1)[-1] or f"{tag} at line {line}",
+            element_id=key, native_kind=tag,
+            detail=f"{groups} option groups, record at document line {line}; flag "
+                   f"'{attr}' left unset.",
+            evidence=f"{tag} at line {line}: child_any rule for {attr!r} found "
+                     f"{groups} groups that do not all state the option",
+            detector="dropped_option_groups_disagree"))
+    return found
+
+
+def _ikm_strategy(table: dict, qualified: str) -> str | None:
+    """The write strategy the table lists for an integration KM, or None when it lists none. The
+    document names the KM as <project>.<KM name>; a global KM carries no project."""
+    for strategy, names in (table.get("ikm_write_strategies") or {}).items():
+        if strategy.startswith("_"):
+            continue
+        for name in names:
+            if qualified == name or qualified.endswith("." + name):
+                return strategy
+    return None
+
+
+def detect_ikm_write_strategy(run: RunInputs) -> list[Finding]:
+    """A target whose integration KM the table does not classify (or that names none): the generated
+    model appends, and a first run into an empty table cannot tell that from the KM's own write. A
+    KM the table lists is carried by the producer on its keys, or raised by unresolved_write_keys
+    when they are not known. A datastore with an inbound connection is written, so a staged target
+    (also read on) counts."""
+    if not (run.table.get("ikm_write_strategies") or {}):
+        return []
+    try:
+        doc = docmodel.parse(run.table, run.doc_path)
+    except Exception:
+        return []
+    disagree = {line for line, _, _, _ in getattr(doc, "ambiguous_owner_copy", [])}
+    found = []
+    targets = [(m.get("odi_path") or "", c) for m in doc.root.iter("SnpMapping") for c in m.iter("SnpMapComp")]
+    for path, comp in targets:
+        if comp.get("TypeName") != "DATASTORE" or not comp.get("odi_in_conns"):
+            continue
+        name = comp.get("Name") or ""
+        line = doc._block_line.get(id(comp), 0)
+        ikm = comp.get("odi_ikm")
+        strategy = _ikm_strategy(run.table, ikm) if ikm else None
+        if strategy is not None:
+            continue
+        if ikm is None:
+            detail = ("its physical nodes name different integration KMs" if line in disagree
+                      else "the document names no integration KM for it")
+            reason = "ikm-not-stated"
+        else:
+            detail = f"the document names the integration KM '{ikm}', which the platform table does not list"
+            reason = "ikm-not-in-table"
+        found.append(Finding(
+            proposal={
+                "category": "SHAPE", "construct": "option:write-mode",
+                "reason": reason,
+                "title": "Write mode not carried: target appends",
+                "text": "Element '{element}' is a target and the generated model appends to its "
+                        "table. {detail}. Its write type is not known, so no unique key or merge "
+                        "strategy is set. A re-run adds rows again where the integration KM "
+                        "would have matched them.",
+                "impact": "output-incorrect",
+                "distinguisher": "the document names the target; which integration KM writes it, "
+                                 "and how, is the part the table cannot classify. A reviewer "
+                                 "supplies the write type and its key columns.",
+            },
+            element=name, element_id=f"{path}\\{name}" if path else name, native_kind="DATASTORE",
+            detail=detail, evidence=f"SnpMapComp at line {line}: odi_ikm={ikm!r}",
+            detector="ikm_write_strategy"))
+    return found
+
+
+def detect_derived_source_columns(run: RunInputs) -> list[Finding]:
+    """A source datastore the export declares no column for: its columns were taken from the
+    <DATASTORE>.<COLUMN> text of the mapping expressions that read it."""
+    try:
+        doc = docmodel.parse(run.table, run.doc_path)
+    except Exception:
+        return []
+    found = []
+    for line, comp, cols in getattr(doc, "derived_source_columns", []):
+        found.append(Finding(
+            proposal={
+                "category": "SHAPE", "construct": "element:source-columns",
+                "reason": "derived-by-name-from-expression-text",
+                "title": "Source columns derived by name from expression text",
+                "text": "Element '{element}' declares no columns in the document, and no "
+                        "expression carries a reference to one. Its columns were taken from "
+                        "the '<element>.<column>' text of the mapping expressions that read "
+                        "it, matched by name. No expression was written and no type was "
+                        "copied; a reviewer checks the names against the source table. "
+                        "{detail}",
+                "impact": "output-incorrect",
+                "distinguisher": "the document states each column as expression text; "
+                                 "only the declaration of the column is derived.",
+            },
+            element=comp, element_id=comp, native_kind="DATASTORE",
+            detail=f"{len(cols)} columns ({', '.join(cols)}), first stated at document "
+                   f"line {line}.",
+            evidence=f"DATASTORE {comp} declares no attribute; expression text names "
+                     f"{len(cols)} columns of it",
+            detector="derived_source_columns"))
+    return found
+
+
+KEY_ISSUE_REASONS = {
+    "no-update-key": "the writer merges, updates or deletes and names no update key",
+    "no-target-ddl": "the target table's DDL is not in the migration project",
+    "key-not-in-target-ddl": "the target table's DDL names no key of that name",
+    "key-ambiguous-in-target-ddl": "the target table's DDL states that key with different columns",
+}
+
+
+def detect_unresolved_write_keys(run: RunInputs) -> list[Finding]:
+    """A writer whose key columns are needed and not known: its sink_writes.json entry states
+    key_issue (the producer resolves an ODI update key against the target table's DDL)."""
+    found = []
+    for f in sorted(run.out_root.rglob("sink_writes.json")):
+        try:
+            tables = json.loads(f.read_text(encoding="utf-8")).get("tables") or []
+        except (OSError, ValueError):
+            continue
+        for t in tables:
+            reason = t.get("key_issue")
+            if not reason:
+                continue
+            found.append(Finding(
+                proposal={
+                    "category": "SHAPE", "construct": "target:write-keys",
+                    "reason": f"write-keys-unresolved-{reason}",
+                    "title": "Write keys not resolved: "
+                             + KEY_ISSUE_REASONS.get(reason, reason),
+                    "text": "Element '{element}' writes its table on key columns, and they are "
+                            "not known: " + KEY_ISSUE_REASONS.get(reason, reason) + ". No key "
+                            "was invented; the write carries no keys and its UPDATE, MERGE or "
+                            "DELETE is not generated. {detail}",
+                    "impact": "output-incorrect",
+                    "distinguisher": "the document names the key (or should); its columns come "
+                                     "from the target table's DDL, which a reviewer supplies or "
+                                     "corrects.",
+                },
+                element=t.get("transform", ""), element_id=t.get("transform", ""),
+                native_kind="DATASTORE",
+                detail=f"table {t.get('table')}, mode {t.get('mode')}: {t.get('key_note', '')}",
+                evidence=f"{_rel(f, run.out_root)}: key_issue {reason}",
+                location=_rel(f, run.out_root),
+                detector="unresolved_write_keys"))
+    return found
+
+
+CROSS_READ_NOTES = {
+    "writer-after-reader-in-document": (
+        "its writer comes after it in the document",
+        "the document states no run order between the mappings of the unit; the read was "
+        "ordered after the writer, which is the order a reader of the table needs, and "
+        "document order says otherwise"),
+    "writers-in-several-mappings": (
+        "more than one other mapping writes its table",
+        "the read was ordered after every writer, so it reads the table once all of them "
+        "have written it; which writer's rows the source step expected is not stated"),
+    "ordering-would-cycle": (
+        "ordering it after its writer would close a cycle",
+        "the mappings read each other's tables, so no order satisfies both reads; this read "
+        "was not ordered and dbt runs it in an order of its own"),
+    "ordered-by-postpass": (
+        "a stage after the producer wrote the read without its order",
+        "AI-fill or repair SQL read the table through source() instead of the staging model the "
+        "producer ordered; cross_mapping_order.py added the depends_on after its writers"),
+}
+
+
+def detect_cross_mapping_reads(run: RunInputs) -> list[Finding]:
+    """A source step that reads a table another mapping of the same unit writes, whose order the
+    producer could not take from the document: its cross_mapping_reads.json entry states notes."""
+    found = []
+    # cross_mapping_order.json: the reads a stage after the producer wrote (AI-fill, repair), which
+    # cross_mapping_order.py ordered or could not; same shape.
+    files = [*run.out_root.rglob("cross_mapping_reads.json"),
+             *run.out_root.rglob("cross_mapping_order.json")]
+    for f in sorted(files):
+        try:
+            reads = json.loads(f.read_text(encoding="utf-8")).get("reads") or []
+        except (OSError, ValueError):
+            continue
+        for r in reads:
+            for note in r.get("notes") or []:
+                title, why = CROSS_READ_NOTES.get(note, (note, note))
+                writers = ", ".join(r.get("writer_models") or [])
+                found.append(Finding(
+                    proposal={
+                        "category": "REF", "construct": "edge:cross-mapping-read",
+                        "reason": f"cross-mapping-read-{note}",
+                        "title": "Read of a table another mapping writes: " + title,
+                        "text": "Element '{element}' reads a table that another mapping of "
+                                "the same unit writes, and " + title + ": " + why + ". "
+                                "{detail}",
+                        "impact": "output-incorrect",
+                        "distinguisher": "the document states which mapping writes the table; "
+                                         "the run order between mappings is what it does not "
+                                         "state, and a reviewer confirms it.",
+                    },
+                    element=r.get("reader", ""), element_id=r.get("reader", ""),
+                    native_kind="DATASTORE",
+                    detail=f"table {r.get('table')}, model {r.get('reader_model')}, "
+                           f"ordered after: {writers or 'none'}",
+                    evidence=f"{_rel(f, run.out_root)}: notes {note}",
+                    location=_rel(f, run.out_root),
+                    detector="cross_mapping_reads"))
+    return found
+
+
 REPRESENTATION_DETECTORS = (
     detect_unrepresented_elements,
     detect_degraded_to_catch_all,
@@ -867,6 +1104,9 @@ REPRESENTATION_DETECTORS = (
     detect_batch_row_order,
     detect_unresolved_run_time_references,
     detect_parameter_file_stage,
+    detect_dropped_option_groups_disagree,
+    detect_ikm_write_strategy,
+    detect_derived_source_columns,
 )
 
 ARTIFACT_DETECTORS = (
@@ -874,6 +1114,8 @@ ARTIFACT_DETECTORS = (
     detect_edges_absent_from_artifact,
     detect_renderer_failures,
     detect_filled_models,
+    detect_unresolved_write_keys,
+    detect_cross_mapping_reads,
 )
 
 

@@ -20,7 +20,58 @@ internal static class DialectPlatform
 
   internal static bool IsInformaticaNative(string? platformId) => Normalize(platformId) is "informatica" or "infpc" or "xml";
 
+  /// <summary>
+  /// True for an ODI document. Its id comes from the driver's declared platform (see
+  /// <see cref="Resolve"/>), because an ODI export's <c>.xml</c> extension reads as Informatica.
+  /// </summary>
+  internal static bool IsOdi(string? platformId) => Normalize(platformId) is "odi" or "oracledataintegrator";
+
   internal static string Normalize(string? platformId) => (platformId ?? string.Empty).Trim().TrimStart('.').ToLowerInvariant();
+
+  /// <summary>
+  /// The platform id the producer runs under: the document's extension, unless the driver declares a
+  /// platform that the extension would misclassify as native SSIS or Informatica.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// MEASURED (U4, ODI 12c): an ODI export is <c>.xml</c>, which <see cref="IsInformaticaNative"/>
+  /// reads as Informatica, so every ODI document took the Informatica branches -- <c>Technology</c> =
+  /// <c>InformaticaPowerCenter</c> and <c>InformaticaPc*</c> issue codes in the customer's output.
+  /// The extension cannot tell the two apart; the driver's platform table can.
+  /// </para>
+  /// <para>
+  /// NARROW ON PURPOSE: the declared platform replaces the extension ONLY when the extension claims a
+  /// native dialect the declared platform is not. Every other document keeps its extension id, so the
+  /// SSIS, Informatica, ADF, Hop, Pentaho, Alteryx, DataStage and Talend outputs stay byte-identical.
+  /// A declared platform the extension does not misclassify changes nothing here.
+  /// </para>
+  /// <para>
+  /// The declared value is the driver's <c>TABLE_PLATFORM</c>: a <c>platform_*.json</c> stem
+  /// (<c>informatica</c>, <c>ssis</c>, <c>odi</c>) or a caller's identity, which may be the table's
+  /// long name (<c>InformaticaPowerCenter</c>, <c>SqlServerIntegrationServices</c>). Both count as the
+  /// native platform.
+  /// </para>
+  /// </remarks>
+  internal static string Resolve(string extensionId, string? declaredPlatform)
+  {
+    var declared = Normalize(declaredPlatform);
+    if (declared.Length == 0)
+    {
+      return extensionId;
+    }
+
+    if (IsInformaticaNative(extensionId) && !IsInformaticaNative(declared) && declared != "informaticapowercenter")
+    {
+      return declared;
+    }
+
+    if (IsSsisNative(extensionId) && !IsSsisNative(declared) && declared != "sqlserverintegrationservices")
+    {
+      return declared;
+    }
+
+    return extensionId;
+  }
 
   /// <summary>
   /// The name this document's platform goes under in the assessment report's <c>Technology</c> column.
@@ -74,6 +125,7 @@ internal static class DialectPlatform
       "datastage" or "dsx" => "DataStage",
       "pentaho" or "ktr" or "kjb" => "Pentaho",
       "adf" => "AzureDataFactory",
+      "odi" or "oracledataintegrator" => "OracleDataIntegrator",
       _ => "N/A",
     };
   }

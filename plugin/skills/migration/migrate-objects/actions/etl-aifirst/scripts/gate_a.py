@@ -171,6 +171,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import coverage_gate  # noqa: E402  the deterministic half. Imported, never reimplemented.
+import gate_exclusions  # noqa: E402  the table's exclusion rule, shared with integrity_gate.py.
 import model_host  # noqa: E402  Cortex is the supported verifier host; claude is override-only.
 
 W = 96
@@ -211,6 +212,13 @@ RESIDUE_RULES = {
         "element_tags": ["Node"],
         "link_tags": ["Connection"],
         "rule": "yxmd.residue.v1",
+    },
+    # Every ODI record is the same tag (<Object>), so a tag-based residue rule would call the whole
+    # export accounted. Residue is grouped by record CLASS instead -- see residue_odi.
+    "odi": {
+        "element_classes": ["SnpMapComp"],
+        "link_classes": ["SnpMapConn"],
+        "rule": "odi.residue.class.v1",
     },
 }
 
@@ -254,6 +262,17 @@ LINK_RULES = {
         "one link per <Connection> element. from = Origin/@ToolID, to = Destination/@ToolID. "
         "Origin/@Connection and Destination/@Connection name the port (e.g. Output/Input) and are "
         "carried in the stated text; they are not separate links under this rule.",
+    ),
+    "odi": (
+        "odi.mapconn.v1",
+        "the table declares element_edges_from=EXPLICIT_EDGE_ELEMENTS with unlabelled connections: "
+        "one link per <Object> of class SnpMapConn, id = `SnpMapConn:` + IMapConn, label = none. "
+        "IStartMapCp / IEndMapCp name CONNECTOR POINTS, not components, so each endpoint is the "
+        "SnpMapCp whose IMapCp equals that value, and the component is that point's IOwnerMapComp "
+        "-> `SnpMapComp:<id>`. Every hop is a value the document states; an ID that names no record "
+        "is left unresolved (`unresolved:...`) rather than guessed. The connection's Name "
+        "(EMPLOYEES.OUTPUT1_TO_FILTER.INPUT1) is carried in the stated text and is NOT used to "
+        "resolve endpoints.",
     ),
 
 }
@@ -736,6 +755,52 @@ def links_alteryx(doc, table):
 
 
 
+def _odi_records(doc):
+    """(element, class tail, {Field name: text}) for every ODI <Object>, in document order."""
+    out = []
+    for e in doc.order:
+        if _local(e.tag) != "Object":
+            continue
+        out.append((e, coverage_gate._odi_class(e), coverage_gate._odi_fields(e)))
+    return out
+
+
+def links_odi(doc: XmlDoc, table: dict) -> list[dict]:
+    """Return one link record per ODI mapping connection, its endpoints resolved to components or named unresolved."""
+    recs = _odi_records(doc)
+    cps = {f.get("IMapCp"): f for _, c, f in recs if c == "SnpMapCp" and f.get("IMapCp")}
+    comps = {f.get("IMapComp"): f for _, c, f in recs if c == "SnpMapComp" and f.get("IMapComp")}
+    used_cps = set()
+
+    def endpoint(cp_id):
+        cp = cps.get(cp_id)
+        if cp is None:
+            return f"unresolved:SnpMapCp:{cp_id}", f"SnpMapCp {cp_id!r} names no record"
+        used_cps.add(cp_id)
+        owner = cp.get("IOwnerMapComp")
+        if owner not in comps:
+            return (f"unresolved:SnpMapComp:{owner}",
+                    f'SnpMapCp {cp_id} ({cp.get("Name")}) has IOwnerMapComp={owner!r}, which names no SnpMapComp')
+        return (f"SnpMapComp:{owner}",
+                f'SnpMapCp {cp_id} ({cp.get("Name")}, Direction={cp.get("Direction")}) owned by SnpMapComp {owner} ({comps[owner].get("Name")})')
+
+    out = []
+    for e, c, f in recs:
+        if c != "SnpMapConn":
+            continue
+        src, src_s = endpoint(f.get("IStartMapCp"))
+        dst, dst_s = endpoint(f.get("IEndMapCp"))
+        out.append({
+            "id": f'SnpMapConn:{f.get("IMapConn")}',
+            "label": None,
+            "from": src, "to": dst,
+            "line": doc.lineno.get(id(e), 0),
+            "stated": (f'SnpMapConn IMapConn={f.get("IMapConn")} Name={f.get("Name")!r} IStartMapCp={f.get("IStartMapCp")} -> IEndMapCp={f.get("IEndMapCp")}; start: {src_s}; end: {dst_s}'),
+        })
+    doc.odi_link_cps = used_cps
+    return out
+
+
 LINKERS = {
     "SqlServerIntegrationServices": links_ssis,
     "InformaticaPowerCenter": links_informatica,
@@ -743,6 +808,7 @@ LINKERS = {
     "ApacheHop": links_pentaho,
     "IbmInfoSphereDataStage": links_datastage,
     "alteryx": links_alteryx,
+    "odi": links_odi,
 }
 
 
@@ -838,6 +904,71 @@ def residue_dsx(doc, element_ids, links):
 # THE RAISED SET. Computed from the document, the table and the IR -- never from the verifier's
 # answer, and recomputed on every iteration so the denominator cannot shrink under a loop.
 # ---------------------------------------------------------------------------------------------
+
+def residue_odi(doc: XmlDoc, element_classes: list[str], link_classes: list[str],
+                split_by: dict[str, str] | None = None) -> dict[str, dict]:
+    """ODI residue, grouped by record class. A record is accounted when the element rule counted it
+    (its class is an element class), the link rule counted it (a link class), or the link rule
+    resolved an endpoint THROUGH it (a SnpMapCp a counted connection names). A connector point no
+    connection names is residue on purpose: whether an unconnected port matters is a judgement.
+    Records nested inside an Object are part of that Object; top-level non-Object sections (Admin,
+    Encryption) are grouped by tag.
+
+    `split_by` maps a record class to a field whose value is appended to the signature
+    (Object[@class=SnpTrt][TrtType=KI]). It is set only for classes a table exclusion names, so an
+    exclusion can name one kind inside a class (the IKM) without taking the class's other kinds (a
+    procedure is also SnpTrt) with it.
+    """
+    split_by = split_by or {}
+    used_cps = getattr(doc, "odi_link_cps", set())
+    accounted_classes = set(element_classes) | set(link_classes)
+    groups = {}
+    for e in list(doc.root):
+        tag = _local(e.tag)
+        if tag == "Object":
+            cls = coverage_gate._odi_class(e)
+            if cls in accounted_classes:
+                continue
+            if cls == "SnpMapCp" and coverage_gate._odi_fields(e).get("IMapCp") in used_cps:
+                continue
+            sig = f"Object[@class={cls}]"
+            if cls == "SnpMapCp":
+                sig += "[not named by any SnpMapConn]"
+            if cls in split_by:
+                sig += f"[{split_by[cls]}={coverage_gate._odi_fields(e).get(split_by[cls])}]"
+        else:
+            sig = doc.path_of(e)
+        g = groups.setdefault(sig, {"signature": sig, "count": 0, "loci": [], "previews": []})
+        g["count"] += 1
+        if len(g["loci"]) < 3:
+            g["loci"].append(doc.lineno.get(id(e), 0))
+            g["previews"].append(doc.text_preview(e))
+    return groups
+
+
+def table_exclusions(table: dict) -> list[dict]:
+    """`gate_exclusions.table_exclusions`, its refusals raised as GateAError (could-not-run)."""
+    try:
+        return gate_exclusions.table_exclusions(table)
+    except gate_exclusions.ExclusionError as exc:
+        raise GateAError(str(exc)) from exc
+
+
+_exclusion_for_node = gate_exclusions.exclusion_for_node
+
+
+def _exclusion_for_signature(excl, sig):
+    for x in excl:
+        r = x.get("residue")
+        if r and sig == f'Object[@class={r["record_class"]}][{r["field"]}={r["equals"]}]':
+            return x
+    return None
+
+
+def _excluded(o, x):
+    return dict(o, excluded_by_table={"rule": x["id"], "kind": x["kind"], "role": x.get("role"),
+                                      "reason": x["reason"]})
+
 
 def strip_commentary(obj, removed):
     """Remove every `_`-prefixed key from the platform table before it enters the bundle.
@@ -1016,8 +1147,14 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
 
     # ---- residue -------------------------------------------------------------------------------
     rr = RESIDUE_RULES[platform]
+    excl = table_exclusions(table)
+    excluded = []
     if platform == "IbmInfoSphereDataStage":
         rgroups = residue_dsx(doc, {el.eid for el in elements}, links)
+    elif platform == "odi":
+        rgroups = residue_odi(doc, rr["element_classes"], rr["link_classes"],
+                              {x["residue"]["record_class"]: x["residue"]["field"]
+                               for x in excl if x.get("residue")})
     else:
         rgroups, _, _ = residue_xml(doc, platform, rr["element_tags"], rr["link_tags"])
     truncated = False
@@ -1053,7 +1190,7 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
                          "output half does not — its own column subrecords in particular. Say "
                          "whether those state anything the paired output pin does not, and answer "
                          "about that. If they state nothing extra, that is step 1's short answer.")
-        obligations.append(dict({
+        o = dict({
             "id": "RS:%s" % g["signature"],
             "family": "RESIDUE",
             "signature": g["signature"],
@@ -1067,7 +1204,9 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
             # where two rules both fit. RESIDUE_CRITERION states the rule and the order; `question`
             # is it verbatim, plus the scope note above where this class is half of a two-part fact.
             "question": question,
-        }, **extra))
+        }, **extra)
+        x = _exclusion_for_signature(excl, g["signature"])
+        (excluded.append(_excluded(o, x)) if x else obligations.append(o))
 
     inventory_note = None
     if inventory_path:
@@ -1108,7 +1247,7 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
     for n in nodes:
         if id(n) in matched_nodes:
             continue
-        obligations.append({
+        o = {
             "id": "IX:NODE:%s" % n.get("id"),
             "family": "IR_UNMATCHED",
             "node": {"id": n.get("id"), "type": n.get("type"), "modelName": n.get("modelName"),
@@ -1118,7 +1257,9 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
             "question": ("No source element under the counting rule matched this IR node. Is it "
                          "justified by a table rule (a container the table's role_to_node_type "
                          "declares), or does it assert something the document does not state?"),
-        })
+        }
+        x = _exclusion_for_node(excl, n)
+        (excluded.append(_excluded(o, x)) if x else obligations.append(o))
     for e in edges:
         if id(e) in matched_edges:
             continue
@@ -1150,6 +1291,9 @@ def raise_obligations(table, table_path, doc_path, ir_path, out_root, emit_log, 
             "IR_UNMATCHED": sum(1 for o in obligations if o["family"] == "IR_UNMATCHED"),
         },
         "obligations": obligations,
+        # RAISED AND DISCHARGED BY THE TABLE, kept out of `obligations` so the verifier is not asked
+        # a question the table already answers. Counted in the ledger's `raised`.
+        "excluded_by_table": excluded,
     }
 
 
@@ -1654,6 +1798,12 @@ def pack(args):
     print(" raised        : %d obligation(s)  ELEMENT=%d LINK=%d RESIDUE=%d IR_UNMATCHED=%d"
           % (sum(raised["counts"].values()), raised["counts"]["ELEMENT"], raised["counts"]["LINK"],
              raised["counts"]["RESIDUE"], raised["counts"]["IR_UNMATCHED"]))
+    n_ex = len(raised.get("excluded_by_table") or [])
+    if n_ex:
+        print(f' excluded      : {n_ex:d} more raised and discharged by platform-table rule (EXCLUDED_BY_TABLE, not put to the verifier); ledger raised = {sum(raised["counts"].values()) + n_ex:d}')
+    for o in raised.get("excluded_by_table") or []:
+        xb = o["excluded_by_table"]
+        print(f' excluded      : {o["family"]} {o["id"]}  [table rule {xb["rule"]}, kind {xb["kind"]}] {xb["reason"]}')
     if raised["inventory"]:
         print(" inventory     : %s" % raised["inventory"])
     else:
@@ -1751,7 +1901,7 @@ IRX_VERDICTS = {"JUSTIFIED_BY_TABLE", "FABRICATED", "UNVERIFIABLE"}
 ALLOWED = {"ELEMENT": ELEMENT_LINK_VERDICTS, "LINK": ELEMENT_LINK_VERDICTS,
            "RESIDUE": RESIDUE_VERDICTS, "IR_UNMATCHED": IRX_VERDICTS}
 DISCHARGING = {"PRESENT", "PRESENT_MODEL_SUPPLIED", "ABSENT_BY_TABLE_RULE", "IMMATERIAL",
-               "REPRESENTED_ELSEWHERE", "JUSTIFIED_BY_TABLE"}
+               "REPRESENTED_ELSEWHERE", "JUSTIFIED_BY_TABLE", "EXCLUDED_BY_TABLE"}
 # Discharged, and never silent. A discharge that carries a fidelity qualifier gets its own line.
 PROVENANCE_FLAGGED = {"PRESENT_MODEL_SUPPLIED"}
 # OUTSTANDING, and never read as a loss. Gate B returned `UNVERIFIABLE` on a DataStage `:` concat rather
@@ -1928,9 +2078,26 @@ def score(args, collect=None):
     quarantined = []     # answers that cannot count, with the reason
     downgrades = []
 
+    # EXCLUDED_BY_TABLE is never a verifier word (it is in no ALLOWED vocabulary); it is written here,
+    # from the table re-read above, before any claim is read.
+    excluded_ids = set()
+    for o in raised.get("excluded_by_table") or []:
+        xb = o["excluded_by_table"]
+        excluded_ids.add(o["id"])
+        rows[o["id"]] = {
+            "obligation_id": o["id"], "family": o["family"], "verdict": "EXCLUDED_BY_TABLE",
+            "basis": "TABLE", "doc_locus": None, "doc_quote": None,
+            "citation": f'table rule {xb["rule"]}', "ir_field": None,
+            "reason": xb["reason"], "what_breaks": "",
+            "notes": [f'excluded by table rule {xb["rule"]} (kind {xb["kind"]})'],
+        }
+
     for c in claims:
         oid = c.get("obligation_id")
         o = by_id.get(oid)
+        if oid in excluded_ids:
+            rejected.append((oid, "excluded by the platform table; not a verifier question"))
+            continue
         if o is None:
             rejected.append((oid, "no such obligation was raised from this document"))
             continue
@@ -2027,7 +2194,7 @@ def score(args, collect=None):
     unanswered = [oid for oid in by_id if oid not in rows]
     discharged = [r for r in rows.values() if r["verdict"] in DISCHARGING]
     outstanding = [r for r in rows.values() if r["verdict"] not in DISCHARGING]
-    n_raised = len(by_id)
+    n_raised = len(by_id) + len(excluded_ids)
     n_out = len(outstanding) + len(unanswered)
     balances = n_raised == len(discharged) + n_out
     return _report_and_write(args, bundle, manifest, raised, rows, rejected, quarantined,
@@ -2304,10 +2471,10 @@ def _report_and_write(args, bundle, manifest, raised, rows, rejected, quarantine
           "model_supplied=%d undecided=%d balances=%s"
           % (n_raised, len(discharged), n_out, len(quarantined), len(rejected), len(flagged),
              len(undecided), balances))
+    fam_raised, fam_excluded = family_counts(raised)
     print(" by family     : " + "  ".join(
-        "%s %d/%d" % (fam,
-                      sum(1 for r in discharged if r["family"] == fam),
-                      raised["counts"][fam])
+        f'{fam} {sum(1 for r in discharged if r["family"] == fam):d}/{fam_raised[fam]:d}'
+        + (f" ({fam_excluded[fam]:d} excluded by table)" if fam_excluded[fam] else "")
         for fam in FAMILIES))
     print(" NO SCORE IS REPORTED. The bar is obligations discharged; a percentage is a number the")
     print("                 loop can move, and this project measured one rising as elements were lost.")
@@ -2386,7 +2553,8 @@ def _report_and_write(args, bundle, manifest, raised, rows, rejected, quarantine
                        "quarantined": len(quarantined), "rejected": len(rejected),
                        "model_supplied": len(flagged), "undecided": len(undecided),
                        "balances": balances},
-            "by_family_raised": dict(raised["counts"]),
+            "by_family_raised": fam_raised,
+            "by_family_excluded": fam_excluded,
             "by_family_discharged": {fam: sum(1 for r in discharged if r["family"] == fam)
                                      for fam in FAMILIES},
             "outstanding_ids": ([r["obligation_id"] for r in outstanding] + list(unanswered)),
@@ -2411,6 +2579,16 @@ def _report_and_write(args, bundle, manifest, raised, rows, rejected, quarantine
     print(" VERDICT: every raised obligation is discharged — the IR accounts for every element, link")
     print("          and residue class this document states, and asserts nothing it does not (exit 0)")
     return 0
+
+
+def family_counts(raised: dict) -> tuple[dict[str, int], dict[str, int]]:
+    """Per-family (raised, excluded). `raised["counts"]` holds only what was put to the verifier;
+    EXCLUDED_BY_TABLE obligations are raised AND discharged too (the ledger counts them), so they
+    are added to their family here, and the excluded number is kept to be shown beside it."""
+    excluded = {fam: 0 for fam in FAMILIES}
+    for o in raised.get("excluded_by_table") or []:
+        excluded[o["family"]] += 1
+    return {fam: raised["counts"][fam] + excluded[fam] for fam in FAMILIES}, excluded
 
 
 def by_family(raised, oid):
@@ -3296,6 +3474,7 @@ def run(args):
                "verdicts": collect["verdicts"], "families": collect["families"],
                "ledger": collect["ledger"], "by_family_raised": collect["by_family_raised"],
                "by_family_discharged": collect["by_family_discharged"],
+               "by_family_excluded": collect["by_family_excluded"],
                "outstanding_ids": collect["outstanding_ids"],
                "stop_reason": collect["loop"]["stop_reason"],
                "stop_detail": collect["loop"]["stop_detail"],

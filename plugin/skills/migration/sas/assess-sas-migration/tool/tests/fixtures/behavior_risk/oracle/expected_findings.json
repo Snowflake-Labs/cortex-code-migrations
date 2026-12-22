@@ -1,0 +1,80 @@
+{
+  "file": "behavior_risk.sas",
+  "present": [
+    {
+      "rule": "ORD_NODUPKEY",
+      "line": 7,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_FIRST_LAST",
+      "line": 19,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_FIRST_LAST",
+      "line": 26,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "DEF_MISSED_RETAIN",
+      "line": 27,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_FIRST_LAST",
+      "line": 34,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_CARRY",
+      "line": 35,
+      "severity": "LOW"
+    },
+    {
+      "rule": "DEF_RETAIN_LEAK",
+      "line": 40,
+      "severity": "LOW"
+    },
+    {
+      "rule": "ORD_CARRY",
+      "line": 54,
+      "severity": "LOW"
+    },
+    {
+      "rule": "DEF_CONDITIONAL_LAG",
+      "line": 54,
+      "severity": "MEDIUM"
+    },
+    {
+      "rule": "DEF_IMPLICIT_LENGTH",
+      "line": 61,
+      "severity": "LOW"
+    },
+    {
+      "rule": "NR_RANDOM",
+      "line": 67,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_MERGE_NO_BY",
+      "line": 73,
+      "severity": "HIGH"
+    },
+    {
+      "rule": "ORD_INTO_FIRST",
+      "line": 79,
+      "severity": "LOW"
+    }
+  ],
+  "absent_lines": [
+    47,
+    78
+  ],
+  "nonreproducible_columns": {
+    "sampled": [
+      "r",
+      "sample_flag"
+    ]
+  }
+}

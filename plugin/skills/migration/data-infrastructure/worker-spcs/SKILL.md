@@ -13,7 +13,9 @@ project's.
 `scai` commands you run from the project's directory read the same pin (an exported
 `CUSTOM_SNOWCONVERT_DATABASE` still wins), so a custom metadata database is supported: never tell the user it
 must be `SNOWCONVERT_AI`. Repointing a set-up project needs the new database to exist, or
-`configure(recreate_metadata_database=true)`.
+`configure(recreate_metadata_database=true)`. While the old one still runs its orchestrator or unfinished
+workflows, `configure` refuses the move until the user settles it (see
+[configure-snowflake-target](../../setup/configure-snowflake-target.md#step-4-handle-a-missing-or-unreachable-database)).
 
 Deploy the Data Exchange Worker as a Snowpark Container Services (SPCS) service. SPCS automatically provides Snowflake authentication via `@SPCS_CONNECTION` — no Snowflake credentials are needed in the service spec.
 

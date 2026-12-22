@@ -1,11 +1,6 @@
 ---
 name: dbt-orchestrator
-description: >
-  Orchestrates the full dbt Jinja repointing workflow. Invoked automatically
-  by main.json when `scai code add` detects a dbt project (dbt_project.yml).
-  Resolves the source SQL dialect, runs `scai code convert --dbt`, validates
-  and fixes YAML configs for Snowflake compatibility, fixes dialect-specific
-  macro files, and refines converted SQL models until the project compiles clean.
+description: "Runs the dbt Jinja repointing workflow when a dbt project is added: converts, fixes YAML and macros, and refines models until the project compiles."
 parent_skill: migration
 license: Proprietary. See License-Skills for complete terms
 ---

@@ -7,7 +7,16 @@
 -- Mapping: each stage subfolder -> one table (files appended); each root-level file
 -- -> its own table. Table name = normalized, uppercased folder/file stem.
 --
+-- Row order (optional, SRC_ROW = TRUE): adds _SRC_ROW, the row's position in SAS read order
+-- (file order, then row order within the file; appends continue after the table's maximum).
+-- SAS breaks ties in PROC SORT NODUPKEY, FIRST./LAST., RETAIN and LAG by that order, so
+-- converted SQL can end its ORDER BY with _SRC_ROW to give the same result. A table that
+-- already has the column keeps being numbered on append even when SRC_ROW is FALSE.
+--
 -- Replace <DB>, <SCHEMA> before running.
+
+-- The 6-argument version is dropped first: an optional argument cannot overload it.
+DROP PROCEDURE IF EXISTS <DB>.<SCHEMA>.LOAD_SAS7BDAT(STRING, STRING, STRING, STRING, BOOLEAN, STRING);
 
 CREATE OR REPLACE PROCEDURE <DB>.<SCHEMA>.LOAD_SAS7BDAT(
     STAGE           STRING,   -- e.g. '@DB.SCHEMA.MY_STAGE'
@@ -15,7 +24,8 @@ CREATE OR REPLACE PROCEDURE <DB>.<SCHEMA>.LOAD_SAS7BDAT(
     WRITE_MODE      STRING,   -- default write mode: 'append' or 'overwrite'
     TABLE_OVERRIDES STRING,   -- JSON map of per-table mode, e.g. '{"ORDERS":"overwrite"}', or NULL
     INCREMENTAL     BOOLEAN,  -- TRUE = skip files already loaded (unchanged size+last_modified)
-    ENCODING        STRING    -- text encoding for SAS strings, e.g. 'latin-1' (safe default), 'utf-8', 'cp1252'
+    ENCODING        STRING,   -- text encoding for SAS strings, e.g. 'latin-1' (safe default), 'utf-8', 'cp1252'
+    SRC_ROW         BOOLEAN DEFAULT FALSE  -- TRUE = add _SRC_ROW (SAS read order); ask the user
 )
 RETURNS STRING
 LANGUAGE PYTHON
@@ -57,6 +67,21 @@ def _table_for(relative_path: str) -> str:
     return _norm_ident(stem)
 
 
+SRC_ROW = "_SRC_ROW"
+
+
+def _src_row_offset(session, fqtn: str, add: bool):
+    """Highest _SRC_ROW in an existing table, or None when it has no such column and `add` is
+    off. With `add`, a table loaded before the column existed gets it (earlier rows NULL)."""
+    try:
+        return session.sql(f'SELECT COALESCE(MAX("{SRC_ROW}"), 0) FROM {fqtn}').collect()[0][0]
+    except Exception:
+        if not add:
+            return None
+        session.sql(f'ALTER TABLE {fqtn} ADD COLUMN "{SRC_ROW}" NUMBER').collect()
+        return 0
+
+
 def _base_fmt(fmt) -> str:
     if not fmt:
         return ""
@@ -92,7 +117,7 @@ def _read_sas(buf, encoding):
     return df, labels
 
 
-def run(session, stage, target_schema, write_mode, table_overrides, incremental, encoding):
+def run(session, stage, target_schema, write_mode, table_overrides, incremental, encoding, src_row=False):
     stage = stage.strip()
     if not stage.startswith("@"):
         stage = "@" + stage
@@ -176,6 +201,9 @@ def run(session, stage, target_schema, write_mode, table_overrides, incremental,
                 f"SHOW TABLES LIKE '{table}' IN SCHEMA {target_schema}"
             ).collect()
 
+            offset = (0 if src_row else None) if created else _src_row_offset(session, fqtn, bool(src_row))
+            if offset is not None:
+                df[SRC_ROW] = range(offset + 1, offset + 1 + len(df))   # last column: matches ADD COLUMN
             session.create_dataframe(df).write.mode(eff_mode).save_as_table(fqtn)
 
             # Set SAS labels as column comments (only when table (re)created, to avoid churn).

@@ -178,7 +178,9 @@ and `SCAI_EAI_<SOURCE>_SNOWCONVERT_AI` (`<SOURCE>` such as `SQLSERVER`; a custom
 `--source-secret <SECRET_FQN>` (`DATABASE.SCHEMA.NAME`) (unquoted identifiers, only with `--skip-egress`). The secret is
 `TYPE = PASSWORD` with the source login's `USERNAME` and `PASSWORD` (the client id and secret for Azure AD).
 The integration must allow the source `host:port` and the driver download hosts in its network rule and
-list the secret in `ALLOWED_AUTHENTICATION_SECRETS`.
+list the secret in `ALLOWED_AUTHENTICATION_SECRETS`. Service principal sources (SQL Server `service_principal`,
+Synapse `azure_ad`) also need `login.microsoftonline.com:443` and `login.windows.net:443` in the rule, for the
+Entra ID token sign-in.
 
 ## Advanced: Teradata extraction (workflow YAML)
 

@@ -40,10 +40,12 @@ Anything else: keep `error` as the evidence and `walk escalate` — do not hand-
 ## 5. Fill `test_cases:` with the swarm
 
 The reply carries what the writers need: `yaml_path`, `object_name`, `signature`, `referenced_tables`,
-`key_samples`, and `prompt` (those facts in the writers' prompt). `signature_omitted`: leave the prompt's
-`signature:` line as it is. `key_samples_omitted` names why the key query was not built: one `query_source`
-(`TOP 10` of the columns the key parameters are compared to, tables spelled `${token}.schema.table`) if it
-says how, else keep `key_samples: none`.
+`key_samples`, and `prompt` (those facts in the writers' prompt). `key_samples` come from the statement that
+compares the key parameters, under its own `FROM` / `JOIN`s and the `WHERE` filters that name no parameter.
+`signature_omitted`: leave the prompt's `signature:` line as it is. `key_samples_omitted` names why the key
+query was not built: one `query_source` (`TOP 10` of the columns the key parameters are compared to, over
+that statement's joins and fixed filters, tables spelled `${token}.schema.table`) if it says how, else keep
+`key_samples: none`.
 
 Launch one each of `data_driven`, `edge_cases`, `business_logic` in one message, `run_in_background=true`, as
 their `subagent_type`, with `prompt` verbatim — the agent definition is the contract, no pasted instructions.
@@ -66,7 +68,9 @@ rows over `# expects empty` ones (at most two of those per object), then data-dr
 Prefix each kept row's comment with its writer, `# <data_driven|edge_cases|business_logic>: <its comment>` —
 §7 routes a vacuous row back to the writer that made it.
 
-Replace `validation.test_cases:` in `yaml_path` with the merged list. Do not touch `steps:`, `modifies_data:`, or
+Replace `validation.test_cases:` in `yaml_path` with the merged list. Copy each kept row whose comment says
+`# expects empty` into `validation.expects_empty:` too (the comment alone is not read; see
+[step-based-yaml.md → expects_empty](step-based-yaml.md#expects_empty)). Do not touch `steps:`, `modifies_data:`, or
 `affected_tables:`. Row shape: [step-based-yaml.md → Placeholders](step-based-yaml.md#placeholders-and-test_cases).
 
 ## 6. Done

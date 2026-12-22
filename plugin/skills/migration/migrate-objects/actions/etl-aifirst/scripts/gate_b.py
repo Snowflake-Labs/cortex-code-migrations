@@ -109,6 +109,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -187,6 +188,8 @@ PROBE_EXPRESSION = "FirstName || ' ' || MiddleName || ' ' || LastName"
 ALIAS = re.compile(r"^\s*(?P<expr>.+?)\s+AS\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*,?\s*$",
                    re.IGNORECASE)
 REF = re.compile(r"\{\{\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}")
+# dbt's `-- depends_on: {{ ref('x') }}` line: a parent edge dbt schedules on, though it is a comment.
+DEPENDS_ON = re.compile(r"^\s*--\s*depends_on:\s*\{\{\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}\s*$", re.M)
 SOURCE = re.compile(r"\{\{\s*source\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}")
 # The engine's blocking placeholder marker, spelled in pieces so this file is not itself counted by the
 # neighbouring stage that greps the tree for it.
@@ -252,6 +255,7 @@ def parse_model(text):
     return {
         "output_columns": cols,
         "refs": sorted(set(REF.findall(text))),
+        "depends_on": sorted(set(DEPENDS_ON.findall(text))),
         "sources": sorted(set("%s.%s" % (a, b) for a, b in SOURCE.findall(text))),
         "lines": len(lines),
         "contains_blocking_placeholder": BLOCKING in text,
@@ -286,6 +290,7 @@ def raise_obligations(bundle, doc_path, project_rel_models):
             "sql_file": rel,
             "lines": facts["lines"],
             "refs": facts["refs"],
+            "depends_on": facts["depends_on"],
             "sources": facts["sources"],
             "output_columns": [c["column"] for c in facts["output_columns"]],
             "contains_blocking_placeholder": facts["contains_blocking_placeholder"],
@@ -332,8 +337,12 @@ def raise_obligations(bundle, doc_path, project_rel_models):
         "question": ("The model set as a whole. Does a path exist from the relation the document's "
                      "source element reads to the model that writes its target? Does every ref() "
                      "resolve to a model present in this project? Is any model a placeholder rather "
-                     "than SQL? A per-model verdict on a disconnected tree reads as though the tree "
-                     "were complete, which is how a previous run reported 3 models and 0 edges as "
+                     "than SQL? A `-- depends_on: {{ ref() }}` line is not a comment to dbt: it is a "
+                     "parent edge that orders the model after that ref. A model that reads a table "
+                     "several models write reads one writer's relation and depends_on the others, "
+                     "so it reads the table after every write; that read is a connected edge from "
+                     "each writer, not a missing one. A per-model verdict on a disconnected tree "
+                     "reads as though the tree were complete, which is how a previous run reported 3 models and 0 edges as "
                      "though it had a pipeline."),
     })
     counts = {}
@@ -470,6 +479,78 @@ Hard constraints: read no file outside this directory — attempts are refused b
 refused read is evidence about the harness and not about the artifact. Do not reason about a wider
 repository; there is none reachable. Every citation you give is re-read by the scorer.
 """
+
+
+# A typed NULL, the placeholder the producer and ai-fill write for a target column no input feeds:
+# CAST(NULL AS <type>), TRY_CAST(NULL AS <type>) or NULL::<type>. A bare NULL or any other value is not one.
+_TYPE_TEXT = r"[\w$\".]+(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
+TYPED_NULL = re.compile(
+    f"(?is)\\(*\\s*(?:(?:try_)?cast\\s*\\(\\s*null\\s+as\\s+{_TYPE_TEXT}\\s*\\)|null\\s*::\\s*{_TYPE_TEXT})\\s*\\)*")
+UNMAPPED_FILE = "unmapped_target_columns.json"
+RECORDED_UNMAPPED = "RECORDED_UNMAPPED"
+
+
+def read_unmapped_columns(project: str | Path) -> dict[str, list[str]]:
+    """{model: [column, ...]} the producer recorded as unmapped for this project's unit, else {}.
+
+    `unmapped_target_columns.json` sits beside the unit's dbt project. It is read from the IR the
+    producer was given, not from the rendered SQL, so it holds when a model was replaced afterwards."""
+    for base in (Path(project).parent, Path(project)):
+        path = base / UNMAPPED_FILE
+        if not path.is_file():
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                tables = json.load(fh).get("tables") or []
+        except (OSError, ValueError):
+            return {}
+        found = {}
+        for t in tables:
+            if t.get("model"):
+                found.setdefault(t["model"], []).extend(
+                    c["name"] for c in t.get("columns") or []
+                    if isinstance(c, dict) and isinstance(c.get("name"), str)
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", c["name"]))
+        return found
+    return {}
+
+
+def discharge_recorded_unmapped(by_id: dict[str, dict], rows: dict[str, dict],
+                                unmapped: dict[str, list[str]]) -> list[str]:
+    """Accept a typed NULL for a target column the document records as unmapped, and only that.
+
+    The document has no expression for such a column, so the verifier has nothing to cite and answers
+    UNVERIFIABLE (or nothing usable), which discharged nothing and left a repair that selects the NULL
+    unable to pass. The producer's record names the column as unmapped; where the generated
+    expression is a typed NULL for it, the obligation is discharged on that record. A mapped column's
+    typed NULL, an unmapped column given any other value, and a model with no record are untouched, and
+    so is any answer other than UNVERIFIABLE: a divergence the verifier found keeps its finding."""
+    accepted = []
+    for oid, o in by_id.items():
+        if o["family"] != "EXPRESSION":
+            continue
+        recorded = {c.lower() for c in unmapped.get(o["model"], [])}
+        if (o.get("output_column") or "").lower() not in recorded:
+            continue
+        if not TYPED_NULL.fullmatch((o.get("generated_expression") or "").strip()):
+            continue
+        prev = rows.get(oid)
+        if prev is not None and prev["verdict"] != "UNVERIFIABLE":
+            continue
+        rows[oid] = {
+            "obligation_id": oid, "family": "EXPRESSION", "verdict": "EQUIVALENT",
+            "basis": RECORDED_UNMAPPED, "model": o.get("model"), "output_column": o.get("output_column"),
+            "sql_file": o.get("sql_file"), "generated_expression": o.get("generated_expression"),
+            "source_locus": "", "source_quote": "", "sql_quote": "", "sheet_quote": "",
+            "citation": f"the producer records this column as unmapped ({UNMAPPED_FILE})",
+            "source_says": "the document gives this target column no expression",
+            "sql_says": "a typed NULL", "failing_input": "", "differs_as": "",
+            "reason": "A typed NULL is what an unmapped target column is selected as.",
+            "notes": ["discharged on the producer's record, not on a verifier citation"
+                      + ("; the verifier answered UNVERIFIABLE" if prev is not None else "")],
+        }
+        accepted.append(oid)
+    return accepted
 
 
 def pack(args):
@@ -622,6 +703,9 @@ def pack(args):
             "output_root": out_root, "project": project, "project_sha256": project_sha,
             "reference_sheet": ref if ref_staged else None,
             "reference_sha256": _sha(ref) if ref_staged else None,
+            # The producer's record of target columns the mapping leaves unmapped. Private to scoring,
+            # never staged for the verifier: it is read to accept a typed NULL, not to answer with.
+            "unmapped_target_columns": read_unmapped_columns(project) or None,
         },
         "files": [],
     }
@@ -1087,6 +1171,8 @@ def score(args):
             "reason": sanitize_llm_field((c.get("reason") or "").strip()),
             "notes": note,
         }
+
+    discharge_recorded_unmapped(by_id, rows, inp.get("unmapped_target_columns") or {})
 
     # ---- THE ROLL-UP CONSISTENCY CHECK ----------------------------------------------------------
     # MEASURED, one level up: a verifier found a real defect, answered with the clean word because it

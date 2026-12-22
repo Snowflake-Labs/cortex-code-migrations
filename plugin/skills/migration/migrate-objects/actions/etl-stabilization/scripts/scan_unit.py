@@ -548,6 +548,12 @@ def has_mapping_call(lines: list[str], unit_procs: frozenset[str] = frozenset())
     return linked_mapping_proc(lines, unit_procs) is not None
 
 
+def _is_statement_prefix(line: str) -> bool:
+    """A blank line or an FDM annotation: what may sit between two statements."""
+    stripped = line.strip()
+    return not stripped or RE_FDM.match(stripped) is not None
+
+
 def parse_orchestration(sql_path: Path, unit_procs: frozenset[str] = frozenset()) -> list[dict]:
     """Parse the orchestration SQL into statements and elements.
 
@@ -576,6 +582,13 @@ def parse_orchestration(sql_path: Path, unit_procs: frozenset[str] = frozenset()
                     break
                 stmt_lines.append(next_line)
                 i += 1
+
+            # An `--** CODE - ... **` annotation sits on the line above the statement it describes.
+            # The scan above ends a statement only at the next CREATE, so it would otherwise be
+            # filed under the statement before it.
+            trailing_prefix: list[str] = []
+            while len(stmt_lines) > 1 and _is_statement_prefix(stmt_lines[-1]):
+                trailing_prefix.insert(0, stmt_lines.pop())
 
             elements = parse_elements(stmt_lines, unit_procs)
 
@@ -617,10 +630,15 @@ def parse_orchestration(sql_path: Path, unit_procs: frozenset[str] = frozenset()
             if stmt_linked_proc:
                 stmt["linked_mapping_proc"] = stmt_linked_proc
             statements.append(stmt)
-            pending_prefix_lines = []
+            pending_prefix_lines = trailing_prefix
         else:
             pending_prefix_lines.append(line)
             i += 1
+
+    # An annotation after the last CREATE has no statement below it to claim it, so it stays with the
+    # last statement, as it did before annotations moved to the statement beneath them.
+    if statements and pending_prefix_lines:
+        statements[-1]["issues"] = merge_issues(statements[-1]["issues"], collect_issues(pending_prefix_lines))
 
     return statements
 
@@ -877,6 +895,7 @@ PLATFORM_EXTENSIONS: dict[str, str] = {
     ".dtsx": "ssis",
     ".yxmd": "alteryx",
     ".item": "talend",
+    ".dsx": "datastage",
 }
 
 AMBIGUOUS_EXTENSIONS: set[str] = {".xml"}
@@ -1076,11 +1095,37 @@ def load_issues_csv(reports_dir: Path) -> dict[str, list[dict]]:
     return issues
 
 
+def model_marker_issues(model_path: str) -> list[dict]:
+    """The EWI/FDM markers written into one dbt model file.
+
+    DataStage names an issue after the job and stage that raised it
+    (``<project>.<job>.<stage>``), while its element is the model file (``int_<stage>_<n>``,
+    ``stg_raw__<table>``), so the issues CSV has no row under the model name and the join in
+    `derive_ai_first_statements` finds nothing. The markers are in the model, so read them there.
+    """
+    lines = Path(model_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    return collect_issues(lines)
+
+
+def merge_issues(*groups: list[dict]) -> list[dict]:
+    """Concatenate issue lists, keeping the first occurrence of each (code, description)."""
+    merged: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for group in groups:
+        for issue in group:
+            key = (issue["code"], issue.get("description", ""))
+            if key not in seen:
+                seen.add(key)
+                merged.append(issue)
+    return merged
+
+
 def derive_ai_first_statements(
     dbt_projects: list[dict],
     unit_path: Path,
     reports_dir: Path | None,
     assessment: dict[str, dict] | None = None,
+    read_model_markers: bool = False,
 ) -> list[dict]:
     """Build a `statements`-shaped element list for an AI-First unit, one wrapping
     "statement" per dbt project and one element per model file -- the AI-First analog of
@@ -1091,6 +1136,10 @@ def derive_ai_first_statements(
     digit-token containment when unambiguous, so a model inherits the same EWI/FDM/PRF
     counts a legacy-platform element would get from `enrich_with_assessment` -- that
     function's own name-equality lookup never fires here (model names aren't bare node ids).
+
+    `read_model_markers` adds the markers found in each model file to the issues the CSV
+    attributes to it. A platform whose issues CSV is not keyed by model name (DataStage) turns
+    it on; it stays off elsewhere so an AI-First unit keeps the issues its producer reported.
     """
     issues_by_component = load_issues_csv(reports_dir) if reports_dir else {}
 
@@ -1099,10 +1148,13 @@ def derive_ai_first_statements(
         project_path = unit_path / project["path"]
         elements = []
         for model in find_ai_first_models(project_path):
+            issues = issues_by_component.get(model["name"], [])
+            if read_model_markers:
+                issues = merge_issues(issues, model_marker_issues(model["path"]))
             entry: dict = {
                 "name": model["name"],
                 "path": model["path"],
-                "issues": issues_by_component.get(model["name"], []),
+                "issues": issues,
                 "has_dbt_project": True,
                 "linked_dbt_project": project["name"],
             }
@@ -1189,7 +1241,13 @@ def main() -> None:
         # inventory when it exists: one element per model file, issues joined from the
         # issues CSV. `statements_from_assessment` stays the fallback below for a unit
         # with no dbt project, where the assessment is the only inventory there is.
-        statements = derive_ai_first_statements(dbt_projects, unit_path, reports_dir, assessment)
+        statements = derive_ai_first_statements(
+            dbt_projects,
+            unit_path,
+            reports_dir,
+            assessment,
+            read_model_markers=detected_platform_id == "datastage",
+        )
         enrich_with_assessment(statements, assessment)
     else:
         statements = statements_from_assessment(unit_name, assessment or {}, dbt_projects)

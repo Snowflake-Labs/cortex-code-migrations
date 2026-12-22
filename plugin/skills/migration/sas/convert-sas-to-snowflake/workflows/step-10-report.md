@@ -85,7 +85,7 @@ Before declaring conversion complete, verify all required artifacts exist on dis
 - [ ] `compilation_results.json` — even if compilation was skipped, file must exist with a status field
 - [ ] `source_table_ddl.sql` — required in batch mode (10+ files)
 - [ ] `synthetic_data.sql` — required in batch mode (10+ files)
-- [ ] `conversion_report.md` — must contain all 6 mandatory section headings
+- [ ] `conversion_report.md` — must contain all mandatory section headings
 
 **Best-effort artifacts:**
 - [ ] `conversion_report.docx` — only when pandoc is installed; otherwise the skip note is in the summary
@@ -97,6 +97,7 @@ Before declaring conversion complete, verify all required artifacts exist on dis
 4. "Consolidation" (if Optimize & Consolidate mode was used)
 5. "DAG" or "Orchestration" (if 2+ files with dependencies)
 6. "Manual Remediation" or "Remediation"
+7. "Behavior" (if the assessment has MEDIUM/HIGH or `DEF_*` behavior findings)
 
 **If ANY required artifact is missing:**
 ```

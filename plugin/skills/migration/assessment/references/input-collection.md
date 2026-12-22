@@ -20,7 +20,8 @@ collected that intent and staged the files.
 
 Inspect `<project_dir>/source/BI/PowerBI` first:
 
-- Existing `.pbit`: inventory it with the helper below.
+- Existing `.pbit`: inventory it with the helper below, and record `bi` as 5.1
+  describes.
 - None: continue with registry-only Data Lineage.
 - Any `.pbix`: explain in the final input summary that `.pbix` is unsupported
   and was not staged. Never copy or stage `.pbix`.
@@ -60,7 +61,9 @@ This helper only inventories files registration already staged. Do not copy
 templates during assessment.
 
 Record every returned `pbit_files[].path` as a project-relative path in
-`data_lineage.staged_pbits`.
+`data_lineage.staged_pbits`. When `pbit_count` is above zero, also record the BI
+layer with `metadata_tools.py --add-provided-input bi` (the command in 5.1), so
+the report and dashboard list it as provided.
 
 - `data_lineage.dispatch`: always set `true`, even when the list is empty, and
   dispatch `data-lineage`.
@@ -96,6 +99,19 @@ For every file the user provides, record its absolute path and nothing else.
 Never copy, rename or move it under the project, and do not read it here: the
 business use cases agent reads it in place. Do not repeat these questions
 at completion; the results summary already names what was and was not provided.
+
+Also record each kind the user provided, so the dashboard and the report read it
+in one place instead of searching the project. The kinds are `scheduler`,
+`agentJobs`, `usage` and `bi`. Skip and later record nothing; a missing kind
+reads as not provided. Run it once per kind, after the paths are collected:
+
+```bash
+uv run --project plugin/skills/migration/assessment \
+  python plugin/skills/migration/assessment/scripts/metadata_tools.py \
+  --project-dir "<project_dir>" --add-provided-input <kind>
+```
+
+A failed write is a warning; continue.
 
 #### 5.1a Scheduler (when Informatica is in scope)
 
@@ -139,7 +155,7 @@ Ask only when SSIS is in scope (5.3a).
 > 3. Give me the query, I'll provide the file later
 
 - `have_files`: collect absolute paths of job scripts (`.sql` from SSMS, Script
-  Job as CREATE) or the CSV from the query.
+  Job as CREATE) or the CSV from the query. Record `agentJobs`.
 - `later`: paste `business-use-cases/references/sql-agent-jobs.sql` unchanged,
   then say: "Have a DBA review and run it; it only reads `msdb`. Export the
   result as CSV with headers and blank any `command` value that holds a secret.
@@ -165,7 +181,7 @@ The Discovery exports (5.7) are not a usage summary: they hold no object names.
 Do not offer them here.
 
 - `have_files`: collect absolute paths of the summary (CSV or similar). Reject a
-  raw log that is statement text only; ask for the aggregate instead.
+  raw log that is statement text only; ask for the aggregate instead. Record `usage`.
 - `later`: in the same turn say: "The source depends on the database: for
   Teradata, the DBQL object table aggregated by object; for SQL Server, index
   usage statistics (they reset when the instance restarts) or an Extended Events
@@ -194,9 +210,13 @@ Do not dispatch when `run` is false; synthesize a skipped result. A yes still re
 ### 5.3 ETL/SSIS review
 
 A project has one ETL platform: SSIS when its ETL sources are `.dtsx`
-packages, Informatica PowerCenter when they are PowerCenter `.xml` exports.
-Collect inputs for that platform only; the assessment runs one
-`scai assessment etl generate` for it.
+packages, Informatica PowerCenter when they are PowerCenter `.xml` exports,
+IBM DataStage when they are `.dsx` exports. Collect inputs for that platform
+only; the assessment runs one `scai assessment etl generate` for it.
+
+DataStage converts to dbt only: ask no target question. It always generates
+its baseline JSON with `review_mode: generate-only`; the user can ask AIM
+later to analyze one, some, or all jobs (~60s per job).
 
 For SSIS, always generate baseline JSON with `review_mode: generate-only`.
 Do not ask for AI analysis during assessment. The user can ask AIM later to
@@ -235,14 +255,14 @@ ask AIM later to analyze one, some, or all workflows (~60s per workflow). Do not
 
 - Object exclusion needs no prompt.
 - Effort estimate needs no prompt and supports the dialects
-  `effort-estimate/SKILL.md` lists: SQL Server, Redshift, Teradata and Oracle.
-- Anti-patterns needs no prompt and supports SQL Server, Redshift, Oracle, and Teradata.
+  `effort-estimate/SKILL.md` lists: SQL Server, Redshift, Teradata, Oracle and Vertica.
+- Anti-patterns needs no prompt and supports SQL Server, Redshift, Oracle, Teradata, and Vertica.
 - For unsupported dialects, do not dispatch; synthesize a skipped result.
 
-### 5.7 Discovery (SQL Server, Teradata, and Redshift)
+### 5.7 Discovery (SQL Server, Teradata, Redshift, and Vertica)
 
 Discovery is in scope only when `assessment_options` contains `discovery` and
-the dialect is SQL Server, Teradata, or Redshift. Otherwise ask nothing and
+the dialect is SQL Server, Teradata, Redshift, or Vertica. Otherwise ask nothing and
 synthesize a skipped result. When selected, ask once; never search for files
 or answer for the user.
 
@@ -258,6 +278,10 @@ First explain what the dialect's Discovery report adds:
 - **Redshift:** `SYS_QUERY_HISTORY` request volume, duration mix and
   percentiles, daily timeline, statement types, databases and users,
   long-running requests, and outcomes. Redshift has no application dimension.
+- **Vertica:** `v_monitor.query_requests` request volume, duration mix and
+  percentiles, daily timeline, statement types, schemas and users,
+  long-running requests, and outcomes. Vertica has no application dimension,
+  and the report groups by the first user schema of each request's search path.
 
 Then ask the matching question, retaining its disclaimer and all choices.
 
@@ -293,14 +317,24 @@ Then ask the matching question, retaining its disclaimer and all choices.
 > 2. I have the CSV export
 > 3. Give me the SQL, I'll provide the file later
 
+**Vertica:**
+
+> Disclaimer: the metrics export is used for reporting only. It contains
+> query metadata, not SQL text or error details.
+>
+> How do you want to handle Discovery?
+> 1. Skip for this run
+> 2. I have the CSV export
+> 3. Give me the command, I'll provide the file later
+
 Map to `skip`, `have_extract`, or `later`.
 
 - `skip`: empty paths; no SQL or collection steps.
 - `have_extract`: collect absolute paths. For SQL Server, accept `.xel` files
   (a folder/glob only when it resolves to rollover files). For Teradata,
   accept uncompressed `.csv` metrics exports and reject statement text. For
-  Redshift, accept uncompressed `.csv` metrics exports and reject statement
-  text. Never copy, rename, or move inputs under the project. Empty paths
+  Redshift and Vertica, accept uncompressed `.csv` metrics exports and reject
+  statement text. Never copy, rename, or move inputs under the project. Empty paths
   are invalid; ask again or let the user choose skip/later.
 - `later`: empty paths and do not dispatch. In the same turn, show the
   dialect-specific guidance and SQL below. The assessment continues now.
@@ -441,6 +475,37 @@ CSV export**, and provide its path. The current assessment does not wait.
 Use skipped summary `extract SQL provided; re-run assessment with the Redshift
 metrics file`. Do not model the export as pending work.
 
+#### 5.7d `later` on Vertica
+
+Paste `workload-insights/references/vertica-query-requests.sql` unchanged. Do not
+summarize the SQL. This copy is shared with the HTML/dashboard empty state.
+
+The command is delivered now during input gathering—never defer it, add it as a
+later task, or mention it again after the normal skipped result.
+
+> Disclaimer: the metrics file is used for reporting only. It contains query
+> metadata, not SQL text or error details.
+>
+> **1. Export the query history.** Run this with `vsql`. Vertica keeps
+> `v_monitor.query_requests` in the Data Collector, which is bounded by size
+> rather than by days, so one export covers whatever the collector still holds.
+> For a longer window, export on a schedule and pass every file to the
+> assessment. **Have a DBA review and run this.** `query_requests` shows only
+> the current user's requests unless the account is `dbadmin` or holds the
+> `SYSMONITOR` role, so run by anyone else the export succeeds and silently
+> covers one user. The nine columns are the whole extract: no statement text,
+> no error details.
+>
+> **2. Re-run assessment** with
+> `scai assessment workload-insights --input /path/to/query_requests.csv`.
+> Repeat `--input` to merge split exports.
+
+After the command, tell the user to re-run assessment later, choose **I have the
+CSV export**, and provide its path. The current assessment does not wait.
+
+Use skipped summary `extract command provided; re-run assessment with the Vertica
+metrics file`. Do not model the export as pending work.
+
 ### 5.8 Snapshot the inputs
 
 Keep this in working context only; never write it to disk:
@@ -477,6 +542,9 @@ assessment_inputs:
     etl_replatform_sources_path: <abs or empty>
   informatica:
     target: dbt | scripting
+    output_dir: <project_dir>/artifacts/assessment/etl
+    review_mode: generate-only
+  datastage:
     output_dir: <project_dir>/artifacts/assessment/etl
     review_mode: generate-only
   data_lineage:

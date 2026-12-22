@@ -20,8 +20,9 @@ registry.
 
 ## Read a disagreement
 
-The report JSON (`.scai/dbt-quality/dbt-audit-suggestions.json` after `dbt_quality_audit`, or the
-`scai dbt-quality audit` output) has `inputs.registry_check`:
+The findings JSON (`reports/DbtQualityFindings.<ts>.json`, written by `dbt_quality_audit` or
+`scai dbt-quality audit`) has `inputs.registry_check`. Read that key alone, for example with
+`jq .inputs.registry_check <file>`, not the whole file:
 
 | Key | Meaning |
 |-----|---------|

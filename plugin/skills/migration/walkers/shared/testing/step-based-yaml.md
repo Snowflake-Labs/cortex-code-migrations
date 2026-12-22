@@ -69,6 +69,21 @@ test_cases:
 
 All steps run once per test case, each case in a fresh session.
 
+## `expects_empty`
+
+A case whose source and Snowflake both return nothing is scored `vacuous_match`, which fails ("Nothing was
+compared"). For a row that deliberately returns nothing (a not-found key whose SELECT returns no row), list the same row under
+`expects_empty:`, beside `test_cases:`. Both sides returning nothing is then a pass labelled `expected_empty`;
+a target that returns rows the source did not still fails, and so does a case where a step returned no result set at all. Rows are matched by value, so repeat the row exactly.
+
+```yaml
+test_cases:
+  - [1]
+  - [999]                 # expects empty: no such category
+expects_empty:
+  - [999]
+```
+
 ## `modifies_data` / `affected_tables`
 
 Omit by default — CUR inference is right for most procedures. Override only when CUR misses DML

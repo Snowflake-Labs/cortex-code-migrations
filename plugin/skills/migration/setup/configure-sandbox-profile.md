@@ -125,7 +125,7 @@ Per existing target deploy replaces something in, or whose check couldn't
 run, ask a separate yes/no naming the database and what deploy replaces:
 **Replace these objects in <DB>** /
 **Pick another target** (back to Step 4). Never answer it yourself: with no
-person to answer, stop and escalate it.
+person to answer (autonomous too), stop and escalate it. A target is never bound silently: not the same-name default either.
 
 Then ask **Yes, save profile** / **Change something**. On
 **Change something**, ask what to change; for a connection, ask the Step 3
@@ -176,8 +176,11 @@ To replace a name, `scai profile remove <name>` first.
 
 ```
 configure(sandbox_profile="<name>", source_connection="<source>",
-  snowflake_connection="<snowflake>", ensure_target_database=true)
+  snowflake_connection="<snowflake>", ensure_target_database=true,
+  confirm_existing_targets="<DB>,…")
 ```
+
+`confirm_existing_targets` lists only existing databases the user said yes to; configure refuses any other.
 
 ## Deploy-only
 

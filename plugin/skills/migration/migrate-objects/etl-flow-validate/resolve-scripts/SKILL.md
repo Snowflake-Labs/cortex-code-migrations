@@ -1,6 +1,6 @@
 ---
 name: validate-etl-resolve-scripts
-description: Resolves the SSC-EWI-SSIS0004 blocks SnowConvert left in a validate-flow SSIS unit before deploy, converting variable-only Script Tasks to Snowflake Scripting and failing the rest by name instead of leaving silent no-ops. Use when the validateEtlResolveScripts task is dispatched for a unit whose parts carry SSC-EWI-SSIS0004.
+description: Resolves the SSC-EWI-SSIS0004 blocks SnowConvert left in a validate-flow SSIS unit, converting variable-only Script Tasks to Snowflake Scripting and failing the rest by name instead of leaving silent no-ops. A procedure the interactive fixCode repair skill follows when a deploy fails on that marker; it writes no task status.
 parent_skill: migrate-objects
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -9,19 +9,15 @@ license: Proprietary. See License-Skills for complete terms
 
 SnowConvert cannot translate an SSIS Script Task (C# or VB.NET), or a few other control-flow elements. For each one it writes an `SSC-EWI-SSIS0004` marker, the original DTSX as comments, and a `NULL;` that does nothing. The marker breaks deploy. Turning it into a comment would let the package run on as if the script had succeeded.
 
-This skill replaces every such block in one ETL unit, then hands the unit to `deploy`. It belongs only to the `validateEtlResolveScripts` task. Do not load stabilization skills, `scan_unit.py`, or anything under `<UNIT>/stabilization/`.
+This procedure replaces every such block in one ETL unit. The deploy fails on the marker, and the fix loop's `fixCode` ([repair/SKILL.md](../repair/SKILL.md)) runs this, then redeploys and completes `fixCode` itself; a walker follows `walkers/shared/fix-loop/script-tasks.md` instead. Call no `transition_status` here. Do not load stabilization skills, `scan_unit.py`, or anything under `<UNIT>/stabilization/`.
 
 ```
 SCRIPT = uv run --project {SKILL_DIR} python {SKILL_DIR}/scripts/script_tasks.py
 ```
 
-## Step 0: Resolve the unit and record start
+## Step 0: Resolve the unit
 
-Read the registry entry for the dispatched `object_id`: `{ETL_ID}`, `parts[]`, `files`.
-
-```
-transition_status(status="started", task="validateEtlResolveScripts", where="id = '{ETL_ID}'")
-```
+Read the registry entry for the unit: `{ETL_ID}`, `parts[]`, `files`.
 
 ## Step 1: Inventory
 
@@ -91,20 +87,16 @@ On success it writes `script-tasks/resolution.json` beside the plan.
 
 `check` must exit 0: no open `SSC-EWI-SSIS0004` marker, and every registry part carrying the code is resolved.
 
-## Step 4: Advance
+## Step 4: Report
 
-```
-transition_status(status="advance", task="validateEtlResolveScripts", outcome="completed", where="id = '{ETL_ID}'")
-```
-
-The machine then routes the unit to `deploy`. Tell the user:
+Tell the user:
 - how many blocks were converted, eliminated, removed and raised;
 - the task path of every `raise`. Those tasks need manual migration, and each fails by name when the Snowflake task graph runs, so validation reports them instead of passing over them.
 
-If `check` still fails and you cannot fix the plan, advance with `outcome="failed"` and `error="sql"`, and surface the `check` output.
+If `check` still fails and you cannot fix the plan, return `failed` to the repair skill with the `check` output.
 
 ## Constraints
 
 - Edit only files named by `parts[].target.path`, and only through `apply`.
 - The source `.dtsx` is read-only.
-- Never deploy, run tasks, or create helper objects here. `deploy` is the next task.
+- Never deploy, run tasks, or create helper objects here. The repair skill redeploys.

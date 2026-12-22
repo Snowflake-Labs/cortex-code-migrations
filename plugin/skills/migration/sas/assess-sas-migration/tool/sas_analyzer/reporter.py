@@ -6,6 +6,12 @@ from typing import List, Dict, Optional
 from collections import Counter
 from .parser import SASScript
 from .constants import iter_countable_blocks
+from .behavior import TITLES as BEHAVIOR_TITLES
+
+# Findings listed one by one in the Markdown section / snippets (the JSON keeps all).
+BEHAVIOR_ROW_LIMIT = 50
+BEHAVIOR_SECTION_FILE = 'behavior_section.md'
+BEHAVIOR_QUESTIONS_FILE = 'behavior_open_questions.md'
 
 
 class AssessmentReporter:
@@ -50,11 +56,11 @@ class AssessmentReporter:
 
         func_usage = self._get_function_usage(scripts)
 
-        # PROCs with no specific rule (tiered Tier 1 / LOW). One line in the report.
+        # PROCs with no specific rule (tiered Tier 1, review manually). One line in the report.
         unrecognised = Counter()
         for c in classifications:
             for b in c['block_classifications']:
-                if b['block_type'] == 'PROC_OTHER' and b['confidence'] == 'LOW' and b['tier'] == 1:
+                if b.get('unrecognised'):
                     unrecognised[b['reason'].split()[2]] += 1
 
         return {
@@ -67,6 +73,26 @@ class AssessmentReporter:
             'function_usage': dict(sorted(func_usage.items(), key=lambda x: -x[1])[:20]),
             'unrecognised_procs': dict(sorted(unrecognised.items())),
             'external_includes': self._external_includes(scripts),
+            'behavior_summary': self._behavior_summary(scripts),
+        }
+
+    @staticmethod
+    def _behavior_summary(scripts: List[SASScript]) -> Dict:
+        by_rule: Dict[str, Dict] = {}
+        for s in scripts:
+            for f in s.behavior_findings:
+                r = by_rule.setdefault(f['rule'], {'family': f['family'], 'findings': 0, 'files': set(),
+                                                   'by_severity': Counter()})
+                r['findings'] += 1
+                r['files'].add(s.filename)
+                r['by_severity'][f['severity']] += 1
+        rules = {k: {**v, 'files': len(v['files']), 'by_severity': dict(v['by_severity'])}
+                 for k, v in sorted(by_rule.items())}
+        return {
+            'files_with_findings': sum(1 for s in scripts if s.behavior_findings),
+            'high_findings': sum(1 for s in scripts for f in s.behavior_findings if f['severity'] == 'HIGH'),
+            'suspected_defects': sum(1 for s in scripts for f in s.behavior_findings if f['family'] == 'DEF'),
+            'rules': rules,
         }
 
     @staticmethod
@@ -92,7 +118,6 @@ class AssessmentReporter:
                 'complexity_level': score['complexity_level'],
                 'volume_level': score['volume_level'],
                 'primary_tier': classification['primary_tier'],
-                'confidence': classification['confidence'],
                 'tier_distribution': classification['tier_distribution'],
                 # [start_line, end_line, tier, block_type] per block: source of `-- SAS:` anchors
                 'block_ranges': [[b['start_line'] + off, b['end_line'] + off, b['tier'], b['block_type']]
@@ -104,6 +129,9 @@ class AssessmentReporter:
                 },
                 'external_sources': deps['external_sources'],
                 'includes': script.includes,
+                'behavior_score': score['behavior_score'],
+                'behavior_risk': score['behavior_risk'],
+                'behavior_findings': script.behavior_findings,
             })
         return files
 
@@ -126,21 +154,21 @@ class AssessmentReporter:
         return dict(function_counts)
 
     def write_json(self, assessment: Dict, output_path: str):
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8') as f:
             json.dump(assessment, f, indent=2, default=str)
 
     def write_markdown(self, assessment: Dict, output_path: str):
         md = self._render_markdown(assessment)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8') as f:
             f.write(md)
 
     def write_mermaid_dag(self, mermaid_str: str, output_path: str):
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8') as f:
             f.write(mermaid_str)
 
     def write_html(self, assessment: Dict, mermaid_str: str, output_path: str):
         from .html_report import render_html
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8') as f:
             f.write(render_html(assessment, mermaid_str))
 
     def _render_markdown(self, assessment: Dict) -> str:
@@ -238,14 +266,14 @@ class AssessmentReporter:
 
         lines.append('## Per-File Details')
         lines.append('')
-        lines.append('| File | Lines | Blocks | Score | Complexity | Volume | Tier | Confidence |')
-        lines.append('|------|-------|--------|-------|------------|--------|------|------------|')
+        lines.append('| File | Lines | Blocks | Score | Complexity | Volume | Tier | Behavior risk |')
+        lines.append('|------|-------|--------|-------|------------|--------|------|---------------|')
         sorted_files = sorted(files, key=lambda x: x['complexity_score'], reverse=True)
         for f in sorted_files:
             lines.append(
                 f'| {f["filename"]} | {f["lines"]} | {f["blocks"]} | '
                 f'{f["complexity_score"]} | {f["complexity_level"]} | {f["volume_level"]} | '
-                f'{f["primary_tier"]} | {f["confidence"]} |'
+                f'{f["primary_tier"]} | {f.get("behavior_risk", "NONE")} |'
             )
         lines.append('')
 
@@ -284,8 +312,15 @@ class AssessmentReporter:
             lines.append('')
 
         lines.extend(self._render_includes_markdown(portfolio.get('external_includes', [])))
+        lines.extend(render_behavior_section(assessment))
         lines.extend(self._render_egp_markdown(assessment.get('egp_projects')))
         return '\n'.join(lines)
+
+    def write_behavior_snippets(self, assessment: Dict, output_dir: Path):
+        """Pre-rendered Markdown the skill copies into assessment_complete.md (Parts 4 and 6)."""
+        for name, lines in ((BEHAVIOR_SECTION_FILE, render_behavior_section(assessment)),
+                            (BEHAVIOR_QUESTIONS_FILE, render_behavior_questions(assessment))):
+            (output_dir / name).write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     @staticmethod
     def _render_includes_markdown(includes: List[Dict]) -> List[str]:
@@ -340,3 +375,78 @@ class AssessmentReporter:
         if egp.get('failed'):
             lines.append('')
         return lines
+
+
+_SEVERITY_ORDER = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2}
+
+
+def _cell(text: str, limit: int = 90) -> str:
+    text = ' '.join(str(text).split()).replace('|', '/')
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def _all_findings(assessment: Dict) -> List[Dict]:
+    return [{**f, 'file': fd['filename']} for fd in assessment['files'] for f in fd.get('behavior_findings', [])]
+
+
+def render_behavior_section(assessment: Dict) -> List[str]:
+    """Markdown 'Behavior & determinism risks' section; empty when nothing was found."""
+    summary = assessment['portfolio_summary'].get('behavior_summary') or {}
+    if not summary.get('rules'):
+        return []
+    lines = ['## Behavior & Determinism Risks', '',
+             "_SAS reads rows in a fixed physical order; Snowflake tables have none. These constructs give "
+             "results that depend on row order, on values Snowflake cannot reproduce, or on implicit DATA step "
+             "behavior that may hide a SAS defect. Rules: `references/behavior-risk-rules.md`._", '',
+             f"- Files with findings: {summary['files_with_findings']} of {assessment['metadata']['total_files']}",
+             f"- HIGH findings: {summary['high_findings']}",
+             f"- Suspected SAS defects (customer to confirm): {summary['suspected_defects']}", '',
+             '| Rule | Construct | Findings | Files | HIGH | MEDIUM | LOW |',
+             '|---|---|---:|---:|---:|---:|---:|']
+    for rule, r in sorted(summary['rules'].items(),
+                          key=lambda kv: (-kv[1]['by_severity'].get('HIGH', 0), -kv[1]['findings'])):
+        sev = r['by_severity']
+        lines.append(f"| `{rule}` | {BEHAVIOR_TITLES.get(rule, '')} | {r['findings']} | {r['files']} | "
+                     f"{sev.get('HIGH', 0)} | {sev.get('MEDIUM', 0)} | {sev.get('LOW', 0)} |")
+    rows = sorted((f for f in _all_findings(assessment) if f['severity'] != 'LOW' or f['family'] == 'DEF'),
+                  key=lambda f: (f['family'] != 'DEF', _SEVERITY_ORDER[f['severity']], f['file'], f['line']))
+    if rows:
+        lines += ['', '### Findings to resolve (HIGH, MEDIUM and suspected defects)', '',
+                  '| File | Line | Rule | Severity | SAS parity | Statement | Why |',
+                  '|---|---:|---|---|---|---|---|']
+        for f in rows[:BEHAVIOR_ROW_LIMIT]:
+            lines.append(f"| {f['file']} | {f['line']} | `{f['rule']}` | {f['severity']} | {f['parity']} | "
+                         f"`{_cell(f['statement'], 70)}` | {_cell(f['evidence'])} |")
+        if len(rows) > BEHAVIOR_ROW_LIMIT:
+            lines.append(f"\n_... and {len(rows) - BEHAVIOR_ROW_LIMIT} more in `assessment.json` "
+                         "(`files[].behavior_findings`)._")
+    lines.append('')
+    return lines
+
+
+def render_behavior_questions(assessment: Dict) -> List[str]:
+    """Open-question rows for Part 6: one per suspected defect, one per file with HIGH tie risk."""
+    findings = _all_findings(assessment)
+    defects = [f for f in findings if f['family'] == 'DEF']
+    ties: Dict[str, List[Dict]] = {}
+    for f in findings:
+        if f['family'] == 'ORD' and f['severity'] == 'HIGH' and f['parity'] == 'SAS_DET':
+            ties.setdefault(f['file'], []).append(f)
+    if not defects and not ties:
+        return []
+    lines = ['### Behavior Questions (from the assessment CLI)', '',
+             '| # | Question | Why it matters | Blocks | Owner |', '|---|---|---|---|---|']
+    n = 0
+    for f in sorted(defects, key=lambda f: (f['file'], f['line']))[:BEHAVIOR_ROW_LIMIT]:
+        n += 1
+        lines.append(f"| {n} | `{f['file']}` line {f['line']}: {_cell(f['evidence'], 120)}. Intended, or a defect "
+                     f"to fix after migration? | The conversion reproduces SAS exactly, including this | "
+                     f"Sign-off | Customer |")
+    for file, fs in sorted(ties.items()):
+        n += 1
+        where = ', '.join(str(f['line']) for f in fs[:8]) + (' ...' if len(fs) > 8 else '')
+        lines.append(f"| {n} | `{file}` lines {where}: can the source tables keep their SAS row order "
+                     f"(a row-number column), or which column makes these rows unique? | SAS breaks ties by "
+                     f"row order; without it Snowflake may keep a different row | Validation | Customer |")
+    lines.append('')
+    return lines

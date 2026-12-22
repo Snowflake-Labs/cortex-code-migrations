@@ -25,6 +25,10 @@ The machine reads live `DATA_VALIDATION.TABLE_PROGRESS_DETAIL` — there is no r
 
 - **Completed** → `transition_status(status="advance", task="validateData", outcome="completed", where=<batch filter>)` so `TASK_EVENTS` get an `advanced` row — do not leave completion to `next_task` alone. The server refuses it unless the job's status source confirms.
 - **Failed** → do not stamp (only a completed advance is confirmed by the status source for `validateData`).
+- **Failed with `error: uncompared`** (L1's schema and counts passed, L2 and L3 skipped) →
+  the table is not validated. Escalate with asks offering `unvalidated`, a person's call
+  you never make; never advance it as completed. Only `resolution="unvalidated"` moves it on,
+  and it then counts as unvalidated, never validated.
 
 Then `migration_status(mode="next_task")`.
 

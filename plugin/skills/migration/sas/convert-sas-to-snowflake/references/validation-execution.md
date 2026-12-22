@@ -31,10 +31,14 @@ For each SAS block that produces an output table:
    - IF condition with missing: `IF x > 0` is FALSE when x is missing
    - `PUT(x, fmt.)` of a missing numeric is the text `.` (right-aligned in the format width), never
      empty; a user format with no matching range renders the value as that same text
-4. Track RETAIN values across iterations (do NOT reset to missing)
-5. Apply FIRST./LAST. flags based on BY-group boundaries
-6. Execute OUTPUT/DELETE/RETURN/STOP behavior
-7. At end of DATA step iteration, implicit OUTPUT if no explicit OUTPUT statement
+4. Track RETAIN values across iterations (do NOT reset to missing). Every other variable that is not
+   read from SET/MERGE and not a sum-statement target IS reset to missing each iteration -- trace that
+   even when it looks like a bug (`DEF_MISSED_RETAIN`); never trace what the author meant
+5. Rows that tie on the sort keys are read in input order (`_SRC_ROW` when the input has it); a conditional `LAG` returns the value
+   from the last time it ran; random / clock columns (`-- NONREPRODUCIBLE:`) are left out of the baseline
+6. Apply FIRST./LAST. flags based on BY-group boundaries
+7. Execute OUTPUT/DELETE/RETURN/STOP behavior
+8. At end of DATA step iteration, implicit OUTPUT if no explicit OUTPUT statement
 
 **PROC SQL tracing rules:**
 1. Execute the SQL logic mentally against the synthetic data

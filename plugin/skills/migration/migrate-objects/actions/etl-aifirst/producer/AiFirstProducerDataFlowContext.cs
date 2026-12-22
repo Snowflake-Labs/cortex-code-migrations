@@ -44,6 +44,7 @@ internal sealed class AiFirstProducerDataFlowContext : IEtlIrToDbtContext
   private readonly Dictionary<string, string> modelNamesByNodeId;
   private readonly Dictionary<string, string> sourceRelationsByNodeId;
   private readonly string? platformId;
+  private readonly ProducerTableReads? tableReads;
 
   /// <summary>
   /// One synthesized <see cref="Source"/> per SourceQualifier that declared a relation. Cached, and
@@ -63,9 +64,11 @@ internal sealed class AiFirstProducerDataFlowContext : IEtlIrToDbtContext
     string currentItemName,
     string currentFileName,
     IReadOnlyDictionary<string, string>? sourceRelationsByNodeId = null,
-    string? platformId = null)
+    string? platformId = null,
+    ProducerTableReads? tableReads = null)
   {
     this.DagPipeline = pipeline;
+    this.tableReads = tableReads;
     this.modelNamesByNodeId = new Dictionary<string, string>(modelNamesByNodeId, StringComparer.Ordinal);
     this.sourceRelationsByNodeId = sourceRelationsByNodeId is null
       ? new Dictionary<string, string>(StringComparer.Ordinal)
@@ -214,6 +217,14 @@ internal sealed class AiFirstProducerDataFlowContext : IEtlIrToDbtContext
   public string? GetIncomingDbtModelName(Transformation transformation)
   {
     var from = this.GetIncomingEntity(transformation);
+    if (from is not null
+      && this.tableReads is not null
+      && this.NodeForElement(transformation) is { } reader
+      && this.tableReads.TableWriter(from.Id, reader.Id) is { } tableWriter)
+    {
+      return this.modelNamesByNodeId[tableWriter];
+    }
+
     return from is null ? null : this.ModelNameForNode(from);
   }
 
@@ -295,11 +306,30 @@ internal sealed class AiFirstProducerDataFlowContext : IEtlIrToDbtContext
   public string? GetSourceModelName(Transformation transformation, string? columnName)
   {
     var from = this.GetIncomingEntity(transformation);
+    if (from is not null
+      && this.tableReads is not null
+      && this.NodeForElement(transformation) is { } reader
+      && this.tableReads.TableWriter(from.Id, reader.Id) is { } tableWriter)
+    {
+      return this.modelNamesByNodeId[tableWriter];
+    }
+
     return from is null ? null : this.ModelNameForNode(from);
   }
 
   public string GetSourceModelNameForRelation(Transformation from, Transformation to, Column? targetColumn = null)
-    => this.ModelNameForElement(from);
+  {
+    // A read of a table another writer also loads reads the table, not this writer's rows (ProducerTableReads).
+    if (this.tableReads is not null
+      && this.NodeForElement(from) is { } fromNode
+      && this.NodeForElement(to) is { } toNode
+      && this.tableReads.TableWriter(fromNode.Id, toNode.Id) is { } tableWriter)
+    {
+      return this.modelNamesByNodeId[tableWriter];
+    }
+
+    return this.ModelNameForElement(from);
+  }
 
   public ReferencedModelKind GetIncomingModelKind(Transformation toTransformation)
   {
@@ -366,9 +396,25 @@ internal sealed class AiFirstProducerDataFlowContext : IEtlIrToDbtContext
   public string CreateEwiCommentString(IssueName issueName, bool breaking = false, object[] args = null!)
     => this.ProjectGenerationContext.EwiService.EwiFormatter.CreateEwiComment(issueName, args ?? []);
 
+  private (string Key, string Table)? engineTableKey;
+
+  /// <summary>
+  /// Sets or clears the engine table key the element in scope is translated under (see
+  /// <c>HydratedIr.EngineTableKeysByNodeId</c>). An issue argument that equals the key is rewritten
+  /// to <paramref name="table"/>, the qualified table the writer actually targets, because the key
+  /// is a device for the engine and means nothing to the reader of the issue.
+  /// </summary>
+  internal void SetEngineTableKey(string? key, string? table)
+    => this.engineTableKey = key is null || table is null ? null : (key, table);
+
   public T AddIssueToElement<T>(T compound, IssueName issueName, params object[] args)
     where T : class, ICompound
   {
+    if (this.engineTableKey is var (key, table))
+    {
+      args = args.Select(a => a is string text && string.Equals(text, key, StringComparison.Ordinal) ? table : a).ToArray();
+    }
+
     // TargetTranslator is shared, but its missing-projection diagnostic describes an Informatica
     // TARGETFIELD export. A foreign producer can hit the same fallback (SELECT *) without being an
     // Informatica document. Normalize at this single emission seam so the attached SQL marker and

@@ -113,7 +113,7 @@ Match the user's request to the most relevant skill and load it.
   - **powerbi-repointing** — collect `.pbit` folder path and `--powerbi-repointing` flag for Power BI repointing → `./powerbi-repointing/SKILL.md`
   - **tableau-repointing** — collect `.twb`/`.tds` folder path and `--tableauRepointing` flag for Tableau repointing. Triggers: tableau, tableau migration, tableau repointing, migrate tableau, repoint tableau → `./tableau-repointing/SKILL.md`
   - **dbt-consolidation** — before SSIS, Informatica or IBM DataStage dbt conversion, ask one question about consolidating projects and models by package/folder/DataStage project, consolidating SSIS or Informatica into one dbt project, or retaining the per-Data-Flow/per-mapping/per-parallel-job layout; use `--consolidate-dbt-projects`, or `--consolidate-as-single-dbt-project` when SSIS-only or Informatica-only chose the single-project layout → `./dbt-consolidation/SKILL.md`
-- **assessment** — analyze workloads: waves, object exclusion, dynamic SQL, ETL → `./assessment/SKILL.md`
+- **assessment** — analyze workloads: business use cases (and questions about one: "tell me more about the business use case X"), waves, object exclusion, dynamic SQL, ETL → `./assessment/SKILL.md`
 
 ### Migration & validation
 - **migrate-objects** — deploy tables, views, functions, procedures wave-by-wave → `./migrate-objects/SKILL.md`

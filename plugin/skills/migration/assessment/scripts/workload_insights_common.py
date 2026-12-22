@@ -17,6 +17,7 @@ _SOURCE_DIALECTS = {
     ("extended_events", "sqlserver"),
     ("dbql", "teradata"),
     ("sys_query_history", "redshift"),
+    ("query_requests", "vertica"),
 }
 _MAPPING_FIELDS = ("summary", "percentiles", "long_running", "errors")
 _SEQUENCE_FIELDS = (
@@ -64,7 +65,12 @@ def is_workload_insights_dialect(source_dialect: str) -> bool:
 
     SnowConvert writes `RedShift` in TopLevelCodeUnits, so match case-insensitively.
     """
-    return str(source_dialect).strip().lower() in {"transact", "teradata", "redshift"}
+    return str(source_dialect).strip().lower() in {
+        "transact",
+        "teradata",
+        "redshift",
+        "vertica",
+    }
 
 
 def missing_analysis_html() -> str:

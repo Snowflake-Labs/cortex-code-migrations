@@ -147,6 +147,11 @@ def _findings(assessment: Dict) -> List[str]:
     if files:
         top = max(files, key=lambda f: f.get("complexity_score", 0))
         out.append(f"Highest-scoring file: <code>{_e(top['filename'])}</code> (score {top['complexity_score']}).")
+    behavior = p.get("behavior_summary") or {}
+    if behavior.get("files_with_findings"):
+        out.append(f"{behavior['files_with_findings']} file(s) have row-order, reproducibility or suspected-defect "
+                   f"findings ({behavior['high_findings']} HIGH, {behavior['suspected_defects']} suspected defects) "
+                   "— see Behavior Risks.")
     return out
 
 
@@ -205,6 +210,47 @@ def _egp_tab(egp) -> str:
           <tbody>{review_rows}</tbody></table></div>
         </div>
         {warnings_card}
+      </section>
+"""
+
+
+def _behavior_tab(assessment: Dict) -> str:
+    """'Behavior Risks' tab; empty string when no finding was raised."""
+    from .behavior import TITLES
+    summary = assessment["portfolio_summary"].get("behavior_summary") or {}
+    if not summary.get("rules"):
+        return ""
+    rule_rows = "".join(
+        f"<tr><td><code>{_e(rule)}</code></td><td>{_e(TITLES.get(rule, ''))}</td>"
+        f"<td class='num'>{r['findings']}</td><td class='num'>{r['files']}</td>"
+        + "".join(f"<td class='num'>{r['by_severity'].get(s, 0)}</td>" for s in ("HIGH", "MEDIUM", "LOW"))
+        + "</tr>"
+        for rule, r in sorted(summary["rules"].items(), key=lambda kv: -kv[1]["by_severity"].get("HIGH", 0))
+    )
+    findings = sorted(
+        ({**f, "file": fd["filename"]} for fd in assessment["files"] for f in fd.get("behavior_findings", [])),
+        key=lambda f: (f["family"] != "DEF", {"HIGH": 0, "MEDIUM": 1, "LOW": 2}[f["severity"]], f["file"], f["line"]))
+    finding_rows = "".join(
+        f"<tr><td><code>{_e(f['file'])}</code></td><td class='num'>{f['line']}</td><td><code>{_e(f['rule'])}</code></td>"
+        f"<td><span class='pill' style='background:{SEV[f['severity']]}'>{_e(f['severity'])}</span></td>"
+        f"<td>{_e(f['parity'])}</td><td><code>{_e(f['statement'][:90])}</code></td><td>{_e(f['evidence'])}</td></tr>"
+        for f in findings[:300]
+    )
+    more = f"<p class='muted'>... and {len(findings) - 300} more in assessment.json.</p>" if len(findings) > 300 else ""
+    return f"""
+      <section class="tab" id="behavior">
+        <div class="card"><h2>Behavior &amp; determinism risks</h2>
+          <p class="muted">SAS reads rows in a fixed physical order; Snowflake tables have none. These constructs give
+          results that depend on row order, on values Snowflake cannot reproduce, or on implicit DATA step behavior that
+          may hide a SAS defect. <b>{summary['files_with_findings']}</b> file(s) affected, <b>{summary['high_findings']}</b>
+          HIGH finding(s), <b>{summary['suspected_defects']}</b> suspected SAS defect(s) for the customer to confirm.</p>
+          <table><thead><tr><th>Rule</th><th>Construct</th><th class="num">Findings</th><th class="num">Files</th>
+          <th class="num">High</th><th class="num">Medium</th><th class="num">Low</th></tr></thead><tbody>{rule_rows}</tbody></table>
+        </div>
+        <div class="card"><h2>Findings ({len(findings)})</h2>
+          <div class="scroll"><table><thead><tr><th>File</th><th class="num">Line</th><th>Rule</th><th>Severity</th>
+          <th>SAS parity</th><th>Statement</th><th>Why</th></tr></thead><tbody>{finding_rows}</tbody></table></div>{more}
+        </div>
       </section>
 """
 
@@ -274,7 +320,7 @@ def render_html(assessment: Dict, mermaid_str: str = "") -> str:
             f"<td><span class='pill' style='background:{SEV.get(f['complexity_level'], MUTED)}'>{_e(f['complexity_level'])}</span></td>"
             f"<td><span class='pill' style='background:{SEV.get(f['volume_level'], MUTED)}'>{_e(f['volume_level'])}</span></td>"
             f"<td><span class='chip' style='background:{TIER_COLOR.get(f['primary_tier'], MUTED)}'></span>{_e(TIER_LABEL.get(f['primary_tier'], f['primary_tier']))}</td>"
-            f"<td>{_e(f['confidence'])}</td>"
+            f"<td>{_e(f.get('behavior_risk', 'NONE'))}</td>"
             "</tr>"
         )
 
@@ -316,6 +362,9 @@ def render_html(assessment: Dict, mermaid_str: str = "") -> str:
     egp_tab = _egp_tab(assessment.get("egp_projects"))
     if egp_tab:
         nav_items.insert(3, ("egp", "EG Projects"))
+    behavior_tab = _behavior_tab(assessment)
+    if behavior_tab:
+        nav_items.insert(2, ("behavior", "Behavior Risks"))
     nav = "".join(
         f'<button class="{"active" if i == 0 else ""}" data-tab="{tid}">{label}</button>'
         for i, (tid, label) in enumerate(nav_items)
@@ -437,10 +486,11 @@ footer {{ color:var(--muted); font-size:12px; padding:22px 0 0; border-top:1px s
         </div>
       </section>
 {egp_tab}
+{behavior_tab}
       <section class="tab" id="files">
         <div class="card"><h2>Per-file detail ({total} files, sorted by complexity score)</h2>
           <div class="scroll"><table><thead><tr><th>File</th><th class="num">Lines</th><th class="num">Blocks</th><th class="num">Score</th>
-          <th>Complexity</th><th>Volume</th><th>Tier</th><th>Confidence</th></tr></thead><tbody>{file_rows}</tbody></table></div>
+          <th>Complexity</th><th>Volume</th><th>Tier</th><th>Behavior risk</th></tr></thead><tbody>{file_rows}</tbody></table></div>
         </div>
       </section>
 
