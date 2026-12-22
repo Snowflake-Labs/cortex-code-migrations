@@ -128,6 +128,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
@@ -476,6 +477,17 @@ def census(table_path, doc_path, tree=None):
     for el in idn.elements.values():
         el_by_name[em.element_name(el)] = el
 
+    # The sidecar key is the element name; a name the document repeats (several mappings in one
+    # export) is keyed by node id instead, so same-named nodes never share one body.
+    name_count = {}
+    for node in ir["nodes"]:
+        el, name = _resolve_element(idn, em, el_by_name, node)
+        if el is not None and getattr(el, "role", None) not in CONTAINER_ROLES:
+            name_count[name] = name_count.get(name, 0) + 1
+
+    def sidecar_key(name, node):
+        return name if name_count.get(name, 0) <= 1 else str(node["id"])
+
     requests = []
     # SCD73: IR nodes with no identification element must not vanish from the census.
     # Containers are listed under containers_excluded; orphans get their own audible list.
@@ -536,6 +548,7 @@ def census(table_path, doc_path, tree=None):
             table_supported = dispatch.get("supported") is True
             requests.append({
                 "element": name,
+                "key": sidecar_key(name, node),
                 "node_id": node["id"],
                 "model_name": node.get("modelName"),
                 "native_kind": getattr(el, "kind_raw", None),
@@ -549,6 +562,7 @@ def census(table_path, doc_path, tree=None):
                 "upstream": up,
                 "downstream": down,
                 "emitted_columns": [c.get("Name") for c in (el_json.get("OutputColumns") or [])],
+                "resolved_expressions": _resolved_expressions(el_json),
             })
 
     # ---- tier 3: models the ENGINE emitted and could not make usable ---------------------------
@@ -610,11 +624,12 @@ def census(table_path, doc_path, tree=None):
                 continue
             bad = [p for p in hits
                    if "SSC-AI-AUTHORED" not in p.read_text(encoding="utf-8", errors="replace")
-                   and ai_fill.is_degraded(p.read_text(encoding="utf-8", errors="replace"))]
+                   and ai_fill.is_degraded(p.read_text(encoding="utf-8", errors="replace"),
+                                           ir.get("null_projection_is_degraded") is True)]
             if not bad:
                 continue
             up, down = _neighbours(ir, node["id"], stems)
-            existing = next((r for r in requests if r["element"] == name), None)
+            existing = next((r for r in requests if r["node_id"] == node["id"]), None)
             if existing is not None:
                 existing["also_needs_model_body"] = True
                 existing["degraded_files"] = [p.name for p in bad]
@@ -622,6 +637,7 @@ def census(table_path, doc_path, tree=None):
                 continue
             requests.append({
                 "element": name,
+                "key": sidecar_key(name, node),
                 "node_id": node["id"],
                 "model_name": mn,
                 "native_kind": getattr(el, "kind_raw", None),
@@ -638,6 +654,7 @@ def census(table_path, doc_path, tree=None):
                 "upstream": up,
                 "downstream": down,
                 "emitted_columns": [c.get("Name") for c in (el_json.get("OutputColumns") or [])],
+                "resolved_expressions": _resolved_expressions(el_json),
                 "degraded_files": [p.name for p in bad],
                 "degraded_text": _degraded_excerpt(bad),
             })
@@ -715,6 +732,17 @@ def semantics_sheet(table, mode):
     return strip_commentary(sheet)
 
 
+def _resolved_expressions(el_json):
+    """(column, expression) for each output column the emitter gave an expression.
+
+    The source fragment carries the platform's own reference spelling; these are the references the
+    emitter already resolved (a sequence draw becomes `<schema>.<sequence>.NEXTVAL`), so a model that
+    copies the fragment instead of these names an object that does not exist on Snowflake.
+    """
+    return [(c.get("Name"), c["Expression"]) for c in (el_json.get("OutputColumns") or [])
+            if c.get("Name") and c.get("Expression") and c["Expression"] != c.get("Name")]
+
+
 def build_prompt(req, platform, sheet):
     kinds = []
     for k, spec in KIND_CONTRACT.items():
@@ -742,6 +770,20 @@ def build_prompt(req, platform, sheet):
         "```",
         "",
     ]
+
+    if req.get("resolved_expressions"):
+        pipe = "\\|"  # a table cell escapes its pipes
+        parts += [
+            "## The expressions the emitter already resolved for this element's columns",
+            "",
+            "The fragment above uses the source platform's own spelling for objects and columns. "
+            "These are the same expressions with their references resolved to the names that exist "
+            "on Snowflake. Where the two differ (a sequence draw, a column that moved), use these "
+            "and do not copy the fragment's spelling.",
+            "",
+            "| column | resolved expression |",
+            "|---|---|",
+        ] + [f"| `{n}` | `{e.replace('|', pipe)}` |" for n, e in req["resolved_expressions"]] + [""]
 
     # OUTPUT CONTRACT, not a hint: params_postpass.py turns each ${NAME} into a dbt var() after
     # this stage, so a value substituted here would freeze one run's default into the model.
@@ -1024,9 +1066,17 @@ def invoke(cmd, prompt, timeout=300):
     """
     import shlex
     real = cmd.replace("{system}", shlex.quote(SYSTEM_PROMPT))
+    tmp = None
     try:
-        proc = subprocess.run(real, shell=True, input=prompt, capture_output=True,
-                              text=True, timeout=timeout)
+        # The prompt goes in as a FILE on stdin, not a pipe: a pipe write over ~64 KB fails with
+        # EAGAIN against `cortex exec`, the same bytes redirected from a file do not.
+        with tempfile.NamedTemporaryFile("w", suffix=".prompt", delete=False,
+                                         encoding="utf-8") as tf:
+            tf.write(prompt)
+            tmp = tf.name
+        with open(tmp, "r", encoding="utf-8") as stdin_fh:
+            proc = subprocess.run(real, shell=True, stdin=stdin_fh, capture_output=True,
+                                  text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ProducerError("the model command did not answer within %ds. NOTHING is written: an "
                             "unavailable model leaves the deterministic path exactly as it was."
@@ -1034,6 +1084,12 @@ def invoke(cmd, prompt, timeout=300):
     except Exception as ex:
         raise ProducerError("the model command could not be run (%s: %s). NOTHING is written."
                             % (type(ex).__name__, ex))
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     if proc.returncode != 0:
         raise ProducerError("the model command exited %d. NOTHING is written. stderr: %s"
                             % (proc.returncode, (proc.stderr or "").strip()[:400]))
@@ -1065,6 +1121,16 @@ def invoke(cmd, prompt, timeout=300):
 FENCE_OPEN = re.compile(r"```(?:json)?\s*", re.S)
 
 
+def _same_object(rest, first):
+    try:
+        return json.JSONDecoder().raw_decode(rest, 0)[0] == first
+    except Exception:
+        return False
+
+
+PARSE_ERROR_MARKERS = ("is not JSON", "not valid JSON", "Extra data", "contract is a single")
+
+
 def parse_response(text):
     """(object, tolerances). Raises ProducerError on anything that is not a JSON object.
 
@@ -1085,6 +1151,20 @@ def parse_response(text):
         obj = json.loads(raw)
     except Exception:
         m = FENCE_OPEN.search(raw)
+        if not m and raw.startswith("{"):
+            # I-35: the model sent a complete object and then more text (a second copy, or prose).
+            # Take the FIRST complete object; the validator still judges its shape.
+            try:
+                obj, end = json.JSONDecoder().raw_decode(raw, 0)
+            except Exception as ex:
+                raise ProducerValidationError(f"the response is not JSON ({type(ex).__name__}: {ex})")
+            rest = raw[end:].strip()
+            kind = "repeat of the first object" if _same_object(rest, obj) else "other trailing content"
+            tolerances.append(f"FIRST-OBJECT: {len(rest):d} chars after the first JSON object were ignored ({kind})")
+            print("  [sidecar-parse] " + tolerances[-1])
+            if not isinstance(obj, dict):
+                raise ProducerValidationError(f"the response is valid JSON of type {type(obj).__name__}; the contract is a single object")
+            return obj, tolerances
         brace = raw.find("{", m.end()) if m else -1
         if brace == -1:
             raise ProducerValidationError("the response is not JSON and contains no ```json object. First "
@@ -1393,6 +1473,13 @@ def _slug(element):
     return re.sub(r"[^A-Za-z0-9]+", "_", str(element)).strip("_")
 
 
+_ONE_OBJECT_RULE = [
+    "Your reply could not be parsed as ONE JSON object. Reply with exactly one JSON object, stop",
+    "after its closing brace, do not write a second copy of the object, and write no text after it.",
+    "",
+]
+
+
 def _retry_prompt(prompt0, error):
     """The correction ask for attempt 2+. `prompt0` -- the ORIGINAL, attempt-1 prompt -- is
     reused VERBATIM and only a correction section is appended: the element's source fragment,
@@ -1411,6 +1498,7 @@ def _retry_prompt(prompt0, error):
         str(error).strip(),
         "```",
         "",
+        *(_ONE_OBJECT_RULE if any(k in str(error) for k in PARSE_ERROR_MARKERS) else []),
         "Reply again with a single JSON object per the contract above, or "
         "`{\"_abstain\": \"<one sentence>\"}` if you now believe this element genuinely cannot "
         "be lowered. Reply with the JSON object only.",
@@ -1484,7 +1572,7 @@ def _resume_lookup(dump_dir, r, prompt):
     older cut used (no `.attemptN.` infix), so a dump directory written before `--attempts`
     existed is still resumable without a naming migration.
     """
-    slug = _slug(r["element"])
+    slug = _slug(r.get("key", r["element"]))
     candidates = [
         (os.path.join(dump_dir, slug + ".attempt1.prompt.md"),
          os.path.join(dump_dir, slug + ".attempt1.response.txt")),
@@ -1614,7 +1702,10 @@ def produce(args):
     print(" attempts      : %d per request; resume=%s" % (attempts, "on" if resume else "off"))
 
     entries, abstained, notes_all, tolerances_all, metas, failed = {}, [], [], [], [], []
-    prompts = {r["element"]: build_prompt(r, platform, sheet) for r in cen["requests"]}
+    # Dicts below are keyed by the request's sidecar key, not its display name: two requests
+    # may share a name (see census), and a name-keyed dict would keep only the last.
+    prompts = {r.get("key", r["element"]): build_prompt(r, platform, sheet)
+               for r in cen["requests"]}
 
     # RESUME IS A MAIN-THREAD, PRE-DISPATCH LOOKUP: an element is only skipped if a previously
     # dumped attempt-1 prompt is BYTE-IDENTICAL to the prompt just built for it here, so a resumed
@@ -1622,13 +1713,13 @@ def produce(args):
     resumed = {}
     if resume:
         for r in cen["requests"]:
-            hit = _resume_lookup(args.dump_prompts, r, prompts[r["element"]])
+            hit = _resume_lookup(args.dump_prompts, r, prompts[r.get("key", r["element"])])
             if hit:
-                resumed[r["element"]] = hit
+                resumed[r.get("key", r["element"])] = hit
         if resumed:
             print(" resumed       : %d of %d request(s) reused from %s — no model call"
                   % (len(resumed), len(cen["requests"]), args.dump_prompts))
-    to_ask = [r for r in cen["requests"] if r["element"] not in resumed]
+    to_ask = [r for r in cen["requests"] if r.get("key", r["element"]) not in resumed]
 
     # BOUNDED CONCURRENCY, ORDERED MERGE. Model invocation + parse + validate run off the main
     # thread -- `_ask_one` touches no shared state and NEVER RAISES -- but every print, every
@@ -1638,11 +1729,12 @@ def produce(args):
     # can never be skipped by an earlier request's exception, because none of them raise --
     # `produce()` drains every future, in order, regardless of which ones failed internally.
     with ThreadPoolExecutor(max_workers=parallelism, thread_name_prefix="sidecarProducer") as pool:
-        futures = {r["element"]: pool.submit(_ask_one, r, platform, sheet, args.model_cmd,
-                                              args.timeout, attempts, prompts[r["element"]])
+        futures = {r.get("key", r["element"]): pool.submit(
+                       _ask_one, r, platform, sheet, args.model_cmd, args.timeout, attempts,
+                       prompts[r.get("key", r["element"])])
                    for r in to_ask}
         for r in cen["requests"]:
-            element = r["element"]
+            element = r.get("key", r["element"])
             prompt = prompts[element]
             if element in resumed:
                 print(" asking about  : %s   [RESUMED — no model call]" % element)

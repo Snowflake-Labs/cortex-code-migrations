@@ -54,6 +54,15 @@ class TablesTests(unittest.TestCase):
         self.assertIn('CREATE TABLE IF NOT EXISTS DB.SCH.IN1 (\n    ID NUMBER\n);', ddl)
         self.assertIn('-- OUT.O1: no columns recorded', ddl)
 
+    def test_render_ddl_adds_no_column_the_registry_lacks(self):
+        tables.update(self.path, 'LIB.IN1', 'convert', [{'name': 'ID', 'type': 'NUMBER'}], 'user_file')
+        self.assertIn('LIB.IN1 (\n    ID NUMBER\n);', tables.render_ddl(self.path))
+
+    def test_src_row_is_a_gap_unless_recorded(self):
+        self.assertEqual(tables.gap(self.path, 'LIB.IN1', '_src_row')[0], tables.GAP_EXIT)
+        tables.update(self.path, 'LIB.IN1', 'convert', [{'name': '_SRC_ROW', 'type': 'NUMBER'}], 'live')
+        self.assertEqual(tables.gap(self.path, 'LIB.IN1', '_src_row')[0], 0)
+
     def test_render_ddl_header_names_ddl_source(self):
         inputs = ('input',)
         tables.update(self.path, 'LIB.IN1', 'convert', [{'name': 'ID', 'type': 'NUMBER'}], 'user_file')

@@ -20,7 +20,8 @@ the object's own predicates. A `cover` list means cover mode. When the seed alre
 A row the source rejects, or one that returns nothing, is vacuous: there is nothing to compare.
 
 1. Sort the parameters. A **key** selects rows (compared to a column in a `WHERE` / `JOIN` /
-   `IF EXISTS`). A **value** is computed with (arithmetic, formatting, thresholds, a `TOP n`).
+   `IF EXISTS`). A **value** is computed with (arithmetic, formatting, thresholds, a `TOP n`). A
+   **size** sets how many times a loop runs: rule 4 gives its edges, never the type limits under Cases.
 2. Edge values go on **value** parameters. Every **key** holds a value from `key_samples`; look one up
    only when they lack it (the smallest / largest existing key: `MIN` / `MAX`). A key's boundary is the
    smallest / largest **existing** key, never a type limit.
@@ -32,7 +33,12 @@ A row the source rejects, or one that returns nothing, is vacuous: there is noth
    most 255 UTF-16 units, an emoji counting 2; a `CHAR` / `VARCHAR` / `NCHAR` / `NVARCHAR` with no width holds 1): SQL Server
    silently truncates a longer one and the converted `STRING` parameter does not, so the row cannot
    compare.
-4. At most two rows may expect nothing (all-`null` once, one deliberate not-found). A row you cannot
+4. A parameter that sets how many times a loop runs (`WHILE @i <= @Count`, a cursor or nested loop that writes
+   a row per pass) is a **size**, not a value: keep it at most 10, and the product of nested sizes at most
+   100, never a type limit or a production volume. Capture runs every row against the source under one time
+   limit, and a row-by-row loader at full size outlasts it. Its edges are its smallest accepted size (0 or 1)
+   and one more.
+5. At most two rows may expect nothing (all-`null` once, one deliberate not-found). A row you cannot
    give a reason to return data is a row to leave out.
 
 ## Cases

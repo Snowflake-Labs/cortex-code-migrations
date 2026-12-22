@@ -39,6 +39,9 @@ _JINJA = re.compile(r"\{\{.*?\}\}", re.S)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _LINE_COMMENT = re.compile(r"--[^\n]*")
 _STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+# One left-to-right scan: whichever of a string literal, a quoted identifier or a comment starts
+# first owns its span, so `'--'` is a string and `-- it's` is a comment.
+_NOISE_TOKEN = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/""", re.S)
 SQL_STATEMENT_ATTR = re.compile(
     r"""SqlStatementSource\s*=\s*(?:"([^"]*)"|'([^']*)')""",
     re.I,
@@ -77,12 +80,44 @@ def _strip_noise(sql: str) -> str:
 
     Without this, a verb or a relation name spelled inside a comment or a quoted
     string (`-- SELECT omitted`, `WHERE note = 'from dbo.Ghost'`) reads as real SQL.
+    Comments and strings are found in one scan, so a `--` inside a string is not a comment and a
+    quote inside a comment is not a string. A quoted identifier is kept as written: it is code (`"S"."SEQ_X".NEXTVAL`), not noise.
     """
     cleaned = _JINJA.sub(" ", sql)
-    cleaned = _BLOCK_COMMENT.sub(" ", cleaned)
-    cleaned = _LINE_COMMENT.sub(" ", cleaned)
-    cleaned = _STRING_LITERAL.sub(" ", cleaned)
-    return cleaned
+    return _NOISE_TOKEN.sub(lambda m: m.group(0) if m.group(0).startswith('"') else " ", cleaned)
+
+
+def strip_noise(sql: str) -> str:
+    """`_strip_noise`, for the other scripts that read model SQL."""
+    return _strip_noise(sql)
+
+
+# `<[[database.]schema.]sequence>.NEXTVAL`: the one recognizer of a sequence draw. lineage.py reports the
+# draws a model makes; clock_postpass.py declares a column that is nothing but a draw.
+SEQUENCE_DRAW = re.compile(
+    rf"(?<![\w$\".\]])((?:{_IDENT_PART}\s*\.\s*)*{_IDENT_PART})\s*\.\s*NEXTVAL\b", re.I)
+_CAST_TYPE = r"[A-Za-z_][\w]*(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
+_DRAW = rf"(?:{_IDENT_PART}\s*\.\s*){{0,3}}{_IDENT_PART}\s*\.\s*NEXTVAL"
+BARE_SEQUENCE_DRAW = re.compile(
+    rf"^\(?\s*(?:{_DRAW}(?:\s*::\s*{_CAST_TYPE})?|CAST\s*\(\s*{_DRAW}\s+AS\s+{_CAST_TYPE}\s*\))\s*\)?$", re.I)
+
+
+def sequence_draws(sql: str) -> list[tuple[str | None, str]]:
+    """The `(schema, sequence)` pairs the SQL draws from, sorted.
+
+    Noise is blanked first, so a draw named in a comment or a string is not one. `schema` is None for an
+    unqualified draw; a database qualifier is not kept. Quoting is dropped, not case-folded.
+    """
+    draws = set()
+    for chain in SEQUENCE_DRAW.findall(_strip_noise(sql)):
+        parts = [_norm_ident(p) for p in re.findall(_IDENT_PART, chain)]
+        draws.add((parts[-2] if len(parts) > 1 else None, parts[-1]))
+    return sorted(draws, key=lambda d: (d[0] or "", d[1]))
+
+
+def is_bare_sequence_draw(expr: str) -> bool:
+    """True when the expression is nothing but a sequence draw, possibly cast."""
+    return bool(BARE_SEQUENCE_DRAW.match(expr.strip()))
 
 
 _SELECT_HEAD = re.compile(r"(?is)select\s+(?:distinct\s+|top\s+\d+\s+)?(.*)")
@@ -117,6 +152,113 @@ def _named(operand: str) -> bool:
     operand = operand.strip()
     return bool(_DOTTED_IDENT.fullmatch(operand) or _LITERAL.fullmatch(operand)
                 or (operand.endswith(")") and not operand.lower().startswith("case")))
+
+
+# A NULL value, bare or typed: NULL, CAST(NULL AS T), TRY_CAST(NULL AS T), NULL::T, in parentheses or not.
+_TYPE = r"[\w$\".]+(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
+_NULL_VALUE = re.compile(
+    rf"(?is)\(*\s*(?:(?:try_)?cast\s*\(\s*null\s+as\s+{_TYPE}\s*\)|null(?:\s*::\s*{_TYPE})?)\s*\)*")
+
+
+def select_items(body: str) -> list[str]:
+    """The items of a SELECT list body, split on commas outside quotes and parentheses."""
+    commas = [i for i, ch in _top_level(body) if ch == ","]
+    return [body[a + 1:b].strip() for a, b in zip([-1, *commas], [*commas, len(body)]) if body[a + 1:b].strip()]
+
+
+def is_null_item(item: str) -> bool:
+    """True when a SELECT item projects only a NULL value, typed or not, under any alias or none."""
+    item = item.strip()
+    if a := _ALIAS_AS.fullmatch(item):
+        item = a.group(1)
+    elif (a := _ALIAS_BARE.fullmatch(item)) and _named(a.group(1)) and _NULL_VALUE.fullmatch(a.group(1).strip()):
+        item = a.group(1)
+    return bool(_NULL_VALUE.fullmatch(item.strip()))
+
+
+_SET_OP = re.compile(r"(?i)(?<![\w$#.])(?:union|intersect|except|minus)(?![\w$#])")
+_SELECT_KW = re.compile(r"(?i)(?<![\w$#.])select(?![\w$#])")
+_FROM_KW = re.compile(r"(?i)(?<![\w$#.])from(?![\w$#])")
+
+
+def _blank_noise(sql: str) -> str:
+    """`sql` with Jinja, comments and string literals overwritten by spaces, same length, so an index
+    found in the result is an index in `sql`. Newlines stay."""
+    out = sql
+    for pattern in (_JINJA, _BLOCK_COMMENT, _LINE_COMMENT, _STRING_LITERAL):
+        out = pattern.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), out)
+    return out
+
+
+def _item_name(item: str) -> str | None:
+    """The column an item names, or None when it names none (an expression with no alias)."""
+    item = item.strip()
+    if _DOTTED_IDENT.fullmatch(item):
+        return _LAST_DOT.split(item)[-1].strip('"[]')
+    if (a := _ALIAS_AS.fullmatch(item)) and a.group(1).strip():
+        return a.group(2).strip('"[]')
+    if (a := _ALIAS_BARE.fullmatch(item)) and _named(a.group(1)):
+        return a.group(2).strip('"[]')
+    return None
+
+
+# The artifact is data from a file, so nothing in it reaches SQL unchecked. A name is a plain
+# identifier; a type is one the producer's SnowflakeType emits (precision and scale optional).
+PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+PRODUCER_TYPE = re.compile(r"(?:NUMBER|FLOAT|VARCHAR|TIMESTAMP_NTZ|DECIMAL\(\d{1,2},\s?\d{1,2}\))")
+
+
+def invalid_unmapped_entry(column: dict) -> str:
+    """Why `column` ({"name", "type"}) may not be written into SQL, or '' when it may."""
+    name, typ = column.get("name"), column.get("type")
+    if not isinstance(name, str) or not PLAIN_IDENTIFIER.fullmatch(name):
+        return f"invalid column name {name!r} in the unmapped-column record"
+    if not isinstance(typ, str) or not PRODUCER_TYPE.fullmatch(typ):
+        return f"invalid type {typ!r} for column {name} in the unmapped-column record"
+    return ""
+
+
+def add_missing_select_items(sql: str, columns: list[dict]) -> tuple[str, list[str], str]:
+    """Adds each of `columns` ({"name", "type"}) the final SELECT does not project, as a typed NULL.
+
+    Returns (sql, names added, reason). The reason is empty on success and, when the final SELECT
+    cannot be read safely, says why and `sql` comes back unchanged: a set operation, a `*`, an item
+    that names no column, or no FROM. Reading the list wrongly would add a column that is already
+    there, which fails the deploy as surely as leaving it out. The final SELECT is the last one at
+    the top level, so a WITH's own SELECTs are not edited."""
+    for column in columns:
+        if why := invalid_unmapped_entry(column):
+            return sql, [], why
+    blank = _blank_noise(sql)
+    top = {i for i, _ in _top_level(blank)}
+    if any(m.start() in top for m in _SET_OP.finditer(blank)):
+        return sql, [], "the model is a set operation (UNION, INTERSECT, EXCEPT)"
+    selects = [m for m in _SELECT_KW.finditer(blank) if m.start() in top]
+    if not selects:
+        return sql, [], "no top-level SELECT"
+    head = selects[-1]
+    cut = next((m.start() for m in _FROM_KW.finditer(blank, head.end()) if m.start() in top), None)
+    if cut is None:
+        return sql, [], "no FROM at the top level of the final SELECT"
+    body = blank[head.end():cut]
+    body = re.sub(r"(?is)^\s*(?:distinct\s+|top\s+\d+\s+)", " ", body)
+    names = set()
+    for item in select_items(body):
+        if item.endswith("*"):
+            return sql, [], "the final SELECT projects a star, so its columns are not known"
+        name = _item_name(item)
+        if name is None:
+            return sql, [], f"an unnamed item {item!r}: it has no alias, so its column is not known"
+        names.add(name.lower())
+    missing = [c for c in columns if c["name"].lower() not in names]
+    if not missing:
+        return sql, [], ""
+    tail = len(sql[:cut].rstrip())
+    items = "".join(
+        f",\n  -- {c['name']} is unmapped in the export: no input feeds it, so this model writes an explicit NULL."
+        f" A DEFAULT on the target column is not applied.\n  CAST(NULL AS {c['type']}) AS {c['name']}"
+        for c in missing)
+    return sql[:tail] + items + "\n" + sql[cut:], [c["name"] for c in missing], ""
 
 
 def select_list_names(sql: str) -> tuple[list[str], str]:

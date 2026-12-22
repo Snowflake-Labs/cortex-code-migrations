@@ -14,6 +14,8 @@ statement, first-blocker bookkeeping, failure classes, and false-green detection
   python3 sf_exec.py counts-sql --plan P                          # one query: row count of every output
   python3 sf_exec.py ingest-counts --plan P <result.json>         # flags EMPTY outputs (false-green suspects)
   python3 sf_exec.py compare-sql --plan P --tests <out>/tests      # one query: every expected CSV vs its table
+      [--tie-keys T=k1,k2;U=k] [--ignore-cols T=c1,c2]             # TIED_DIFF column; NONREPRODUCIBLE columns
+  python3 sf_exec.py tie-probe --plan P --probe T=k1,k2 [--probe ...]  # one query: tied key groups per table
 
 Order: files holding only SET/USE (parameters) first -- a static $VAR must exist when its
 procedure is created -- then producers before consumers, then statement order within a file.
@@ -379,7 +381,22 @@ def _norm(expr, kind, digits):
     return f"NULLIF(RTRIM({v}), '')"
 
 
-def compare_query(table, header, rows, digits=6):
+def _keyed(spec):
+    """'T=k1,k2;U=k' (or repeated) -> {'T': ['k1', 'k2'], 'U': ['k']} with upper-cased names."""
+    out = {}
+    for part in [x for item in (spec or []) for x in item.split(';') if x.strip()]:
+        table, _, cols = part.partition('=')
+        out[table.strip().upper()] = [c.strip() for c in cols.split(',') if c.strip()]
+    return out
+
+
+def compare_query(table, header, rows, digits=6, tie_keys=None, ignore=None):
+    """Multiset compare of expected rows vs a table. ``ignore`` drops NONREPRODUCIBLE columns;
+    ``tie_keys`` adds TIED_DIFF: differing rows whose key is both MISSING and EXTRA, i.e. the key
+    kept a different row (ORDER_TIE when it accounts for every MISSING and EXTRA row)."""
+    keep = [i for i, h in enumerate(header) if h.upper() not in {c.upper() for c in (ignore or [])}]
+    header = [header[i] for i in keep]
+    rows = [[r[i] if i < len(r) else '' for i in keep] for r in rows]
     kinds = [_col_type([r[i] if i < len(r) else '' for r in rows]) for i in range(len(header))]
     alias = [f'C{i}' for i in range(len(header))]
     lit = lambda v: 'NULL' if v == '' else "'" + v.replace("'", "''") + "'"
@@ -393,11 +410,23 @@ def compare_query(table, header, rows, digits=6):
     dup = f"ROW_NUMBER() OVER (PARTITION BY {', '.join(alias)} ORDER BY 1) AS DUP_N"     # multiset, not set, EXCEPT
     cols = ', '.join(alias)
     names = ', '.join(f"'{h}', {a}" for h, a in zip(header, alias))
+    pos = {h.upper(): a for h, a in zip(header, alias)}
+    tk = [pos[k.upper()] for k in (tie_keys or []) if k.upper() in pos]
+    if tk:
+        kc = ', '.join(tk)
+        on = ' AND '.join(f'EQUAL_NULL(t.{k}, d.{k})' for k in tk)
+        # same key on both sides with different values: a different row won the tie
+        tied = (f",\nt AS (SELECT {kc} FROM m INTERSECT SELECT {kc} FROM x)",
+                f"(SELECT COUNT(*) FROM (SELECT {kc} FROM m UNION ALL SELECT {kc} FROM x) d "
+                f"WHERE EXISTS (SELECT 1 FROM t WHERE {on}))")
+    else:
+        tied = ('', 'NULL::NUMBER')
     return (f"WITH e AS (SELECT {cols}, {dup} FROM (SELECT {e_cols} FROM {src})),\n"
             f"a AS (SELECT {cols}, {dup} FROM (SELECT {a_cols} FROM {table})),\n"
-            f"m AS (SELECT * FROM e EXCEPT SELECT * FROM a), x AS (SELECT * FROM a EXCEPT SELECT * FROM e)\n"
+            f"m AS (SELECT * FROM e EXCEPT SELECT * FROM a), x AS (SELECT * FROM a EXCEPT SELECT * FROM e)"
+            f"{tied[0]}\n"
             f"SELECT '{table}' AS T, (SELECT COUNT(*) FROM e) AS EXPECTED_ROWS, (SELECT COUNT(*) FROM a) AS ACTUAL_ROWS,\n"
-            f"  (SELECT COUNT(*) FROM m) AS MISSING, (SELECT COUNT(*) FROM x) AS EXTRA,\n"
+            f"  (SELECT COUNT(*) FROM m) AS MISSING, (SELECT COUNT(*) FROM x) AS EXTRA, {tied[1]} AS TIED_DIFF,\n"
             f"  (SELECT TO_JSON(ARRAY_AGG(r)) FROM (SELECT OBJECT_CONSTRUCT_KEEP_NULL('side', s, {names}) r FROM\n"
             f"    (SELECT 'missing' s, * FROM m UNION ALL SELECT 'extra', * FROM x) LIMIT 10)) AS DIFF_ROWS")
 
@@ -423,6 +452,7 @@ def cmd_compare_sql(a):
         return 1
     parts, skipped = [], []
     gone = _dropped_at_end(plan)
+    ties, ignore = _keyed(a.tie_keys), _keyed(a.ignore_cols)
     for f in files:
         with open(f, newline='', encoding='utf-8') as fh:
             data = list(csv.reader(fh))
@@ -430,9 +460,12 @@ def cmd_compare_sql(a):
         if sc._last(sc.norm_name(table)) in gone:
             skipped.append(table)
             continue
+        key = sc._last(sc.norm_name(table))
+        if ignore.get(key):
+            print(f"NONREPRODUCIBLE columns not compared: {table}.{', '.join(ignore[key])}")
         if a.schema:
             table = f'{a.schema}.{table}'
-        parts.append('(' + compare_query(table, data[0], data[1:], a.digits) + ')')
+        parts.append('(' + compare_query(table, data[0], data[1:], a.digits, ties.get(key), ignore.get(key)) + ')')
     if skipped:
         print('NOT_COMPARABLE (the program drops them): ' + ', '.join(skipped))
     if not parts:
@@ -443,11 +476,42 @@ def cmd_compare_sql(a):
     path = os.path.join(plan['dir'], '_steps', 'compare.sql')
     with open(path, 'w', encoding='utf-8') as fh:
         fh.write(sql)
-    print(f'{len(parts)} outputs -> {path} (PASS when MISSING = EXTRA = 0)')
+    print(f'{len(parts)} outputs -> {path} (PASS when MISSING = EXTRA = 0; ORDER_TIE when '
+          'TIED_DIFF = MISSING + EXTRA > 0)')
     if plan.get('stage'):
         stage = plan['stage'].rstrip('/')
         print(f"PUT '{_file_url(path)}' {stage}/ AUTO_COMPRESS=FALSE OVERWRITE=TRUE;")
         print(f'EXECUTE IMMEDIATE FROM {stage}/compare.sql;')
+    return 0
+
+
+def tie_probe_query(probes):
+    """One query: for each (table, keys), how many key groups hold more than one row. A tie
+    at a SAS_DET finding means SAS's row order decides the result, so the SQL needs _SRC_ROW."""
+    parts = []
+    for table, keys in probes.items():
+        kc = ', '.join(_ident(k) for k in keys)
+        parts.append(f"(SELECT '{table}' AS T, '{', '.join(keys)}' AS KEYS, COUNT(*) AS TIED_GROUPS, "
+                     f"COALESCE(SUM(n), 0) AS TIED_ROWS, COALESCE(MAX(n), 0) AS MAX_GROUP "
+                     f"FROM (SELECT {kc}, COUNT(*) AS n FROM {table} GROUP BY {kc} HAVING COUNT(*) > 1))")
+    return 'SELECT * FROM (\n' + '\nUNION ALL\n'.join(parts) + '\n) ORDER BY T;\n'
+
+
+def cmd_tie_probe(a):
+    plan = _load(a.plan)
+    probes = {t: k for t, k in _keyed(a.probe).items() if k}
+    if not probes:
+        print('-- no --probe TABLE=key1,key2 given')
+        return 1
+    os.makedirs(os.path.join(plan['dir'], '_steps'), exist_ok=True)
+    path = os.path.join(plan['dir'], '_steps', 'tie_probe.sql')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(tie_probe_query(probes))
+    print(f'{len(probes)} probe(s) -> {path} (TIED_GROUPS > 0: rows tie on those keys)')
+    if plan.get('stage'):
+        stage = plan['stage'].rstrip('/')
+        print(f"PUT '{_file_url(path)}' {stage}/ AUTO_COMPRESS=FALSE OVERWRITE=TRUE;")
+        print(f'EXECUTE IMMEDIATE FROM {stage}/tie_probe.sql;')
     return 0
 
 
@@ -466,9 +530,14 @@ def main(argv=None):
     s = sub.add_parser('ingest-counts'); s.add_argument('--plan', required=True); s.add_argument('result')
     s = sub.add_parser('compare-sql'); s.add_argument('--plan', required=True); s.add_argument('--tests', required=True)
     s.add_argument('--schema'); s.add_argument('--digits', type=int, default=6)
+    s.add_argument('--tie-keys', action='append', help='T=k1,k2;U=k: count differing rows in tied key groups')
+    s.add_argument('--ignore-cols', action='append', help='T=c1,c2: NONREPRODUCIBLE columns left out')
+    s = sub.add_parser('tie-probe'); s.add_argument('--plan', required=True)
+    s.add_argument('--probe', action='append', required=True, help='TABLE=key1,key2 (repeatable)')
     a = ap.parse_args(argv)
     return {'plan': cmd_plan, 'next': cmd_next, 'record': cmd_record, 'reset': cmd_reset, 'status': cmd_status,
-            'counts-sql': cmd_counts_sql, 'ingest-counts': cmd_ingest_counts, 'compare-sql': cmd_compare_sql}[a.cmd](a)
+            'counts-sql': cmd_counts_sql, 'ingest-counts': cmd_ingest_counts, 'compare-sql': cmd_compare_sql,
+            'tie-probe': cmd_tie_probe}[a.cmd](a)
 
 
 if __name__ == '__main__':

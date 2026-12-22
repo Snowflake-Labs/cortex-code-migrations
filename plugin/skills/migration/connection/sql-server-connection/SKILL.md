@@ -1,6 +1,6 @@
 ---
 name: sql-server-connection
-description: Connect to a source SQL Server database for migration to Snowflake using scai CLI. Triggers: sql server, sqlserver, source connection, source database, connect to sql server, add sql server connection, windows authentication, integrated security, kerberos.
+description: Connect to a source SQL Server database for migration to Snowflake using scai CLI. Triggers: sql server, sqlserver, source connection, source database, connect to sql server, add sql server connection, windows authentication, integrated security, kerberos, azure sql, entra id, service principal.
 license: Proprietary. See License-Skills for complete terms
 ---
 
@@ -14,7 +14,7 @@ Tell the user:
 ## Prerequisites
 
 - Network access to the SQL Server instance
-- SQL Server credentials (username/password for Standard auth, or domain credentials for Windows auth)
+- SQL Server credentials (username/password for Standard auth, domain credentials for Windows auth, or an Entra ID application's client ID and secret for Service Principal auth)
 - The `scai` CLI installed and available
 
 ## Required Connection Details
@@ -22,15 +22,15 @@ Tell the user:
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `-s, --source-connection` | Yes | Friendly name for this connection |
-| `--auth` | Yes | Authentication method: `standard` or `windows` |
+| `--auth` | Yes | Authentication method: `standard`, `windows` or `service-principal` |
 | `--server-url` | Yes | SQL Server hostname or IP |
 | `--database` | Yes | Default database; the connection still reaches every database on the server |
-| `--user` | For standard auth | SQL Server username |
-| `--password` | For standard auth | SQL Server password (prompted securely) |
+| `--user` | For standard and service-principal auth | SQL Server username, or the Entra ID application (client) ID |
+| `--password` | For standard and service-principal auth | SQL Server password, or the client secret (prompted securely) |
 | `--port` | No | Port number (default: 1433) |
 | `--trust-server-certificate` | No | Trust server certificate |
 | `--encrypt` | No | Encrypt connection |
-| `kerberos_principal` | SPCS Windows auth | Client principal (`client@REALM`) written on the profile after `add-sql-server`. Not a SQL username. |
+| `--kerberos-principal` | SPCS Windows auth | Client principal (`client@REALM`), saved as `kerberos_principal`. Not a SQL username. |
 
 ### One connection covers every database on the server
 
@@ -44,13 +44,14 @@ Tell the user:
 
 ### Step 1: Ask which authentication the server accepts
 
-Skip this question when the user already said Windows authentication is required; go to Step 1b. Skip it when they already said SQL authentication; go to Step 1c.
+Skip this question when the user already said Windows authentication is required; go to Step 1b. Skip it when they already said SQL authentication or a service principal; go to Step 1c.
 
 Ask the user:
 
 > How should I sign in to this SQL Server?
 > 1. SQL authentication — username and password
 > 2. Windows authentication — a domain account, no SQL login
+> 3. Service principal — an Entra ID application's client ID and secret (Azure SQL that accepts only Entra sign-in)
 
 **Wait for the user's response — do not proceed until they choose.**
 
@@ -58,6 +59,7 @@ Ask the user:
 |--------|--------|
 | SQL authentication | Step 1c, then Step 2 |
 | Windows authentication | Step 1b |
+| Service principal | Step 1c (ask for the **client ID** and **client secret** instead of a username and password), then Step 2 |
 
 ### Step 1b: Where the worker runs
 
@@ -134,6 +136,19 @@ scai connection add-sql-server \
   --database <DATABASE>
 ```
 
+**Service principal (Entra ID).** The client ID goes in `--user`; the client
+secret is prompted securely like a password, or read with `--password-env` from
+a variable that already holds it. No tenant ID is needed: the ODBC driver signs
+in with the client ID and secret.
+```bash
+scai connection add-sql-server \
+  -s <SOURCE_CONNECTION_NAME> \
+  --auth service-principal \
+  --server-url <SERVER>.database.windows.net \
+  --database <DATABASE> \
+  --user <CLIENT_ID>
+```
+
 Snowpark Container Services Windows authentication is added from the reference in Step 1b. Do not add it again here.
 
 **Correcting a saved profile** (a wrong database, host, port, user or password):
@@ -199,6 +214,7 @@ Then return to the calling skill.
 | Add connection (interactive) | `scai connection add-sql-server` |
 | Add connection (inline, SQL auth) | `scai connection add-sql-server -s NAME --auth standard --server-url HOST --database DB --user USER` |
 | Add connection (Windows auth) | `scai connection add-sql-server -s NAME --auth windows --server-url HOST --database DB` |
+| Add connection (service principal) | `scai connection add-sql-server -s NAME --auth service-principal --server-url HOST --database DB --user CLIENT_ID` |
 | Correct a saved connection | the same `add-sql-server` command with every field, plus `--replace --json` |
 | Test connection | `configure(source_connection=NAME)` (runs the test internally) |
 | List databases the login can open (after asking) | `scai query -s NAME --database master -q "SELECT name FROM sys.databases WHERE database_id > 4 AND HAS_DBACCESS(name) = 1 ORDER BY name" --json` |

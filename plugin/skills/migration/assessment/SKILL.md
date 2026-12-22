@@ -1,6 +1,6 @@
 ---
 name: assessment
-description: Use when assessing a SnowConvert migration workload, finding its business use cases, writing size-based deployment waves, identifying exclusions or risks, estimating effort, analyzing Dynamic SQL or ETL, reviewing SQL Server, Teradata, or Redshift discovery data, or mapping Data Lineage.
+description: Use when assessing a SnowConvert migration workload, finding its business use cases, writing size-based deployment waves, identifying exclusions or risks, estimating effort, analyzing Dynamic SQL or ETL, reviewing SQL Server, Teradata, Redshift, or Vertica discovery data, or mapping Data Lineage.
 version: 0.1.0
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -22,7 +22,8 @@ output paths; resolve them from the project.
 
 Discovery is the exception: it reads query-log files conversion does not
 produce—SQL Server Extended Events (`.xel`) or a Teradata DBQL metrics export
-(`.csv`), or a Redshift `SYS_QUERY_HISTORY` metrics export (`.csv`). Step 4
+(`.csv`), a Redshift `SYS_QUERY_HISTORY` metrics export (`.csv`), or a Vertica
+`v_monitor.query_requests` metrics export (`.csv`). Step 4
 offers skip, existing files, or dialect-specific collection SQL. Never copy
 those inputs into the project.
 
@@ -50,8 +51,9 @@ those inputs into the project.
    collect only the remaining Step 4 inputs selected by those tokens. Then
    follow the Step 5 dispatch reference: when Power BI templates are staged,
    Data Lineage runs as a Task first; then the parent runs the in-scope
-   `scai assessment` commands in parallel; then remaining LLM Tasks;
-   business use cases run last, as three agents and a merge. Do not prompt again until
+   `scai assessment` commands in parallel; then conversion issues (a Task)
+   beside the size-based `scai assessment waves`;
+   business use cases run last, as one agent. Do not prompt again until
    results are collected.
 6. A child failure does not block siblings. Validate each return and offer one
    retry of failed children using the same captured inputs.
@@ -121,13 +123,15 @@ Resolve without prompting:
 | Project | `project_dir` containing `.scai/` and `registry/` |
 | SnowConvert reports | First directory that contains the needed conversion files: `<project_dir>/.scai/reports/SnowConvert/`, then `<project_dir>/reports/SnowConvert/`, then `<project_dir>/Reports/SnowConvert/`. Stop at the first hit. A leftover older folder can be stale if `.scai` already has the files. |
 | Dynamic SQL issues | newest `Issues.*.csv` |
-| ETL inputs (SSIS or Informatica) | the registry's `etl` units, plus the newest `ETL.Elements.*.csv` and `ETL.Issues.*.csv` when present |
+| ETL inputs (SSIS, Informatica or DataStage) | the registry's `etl` units, plus the newest `ETL.Elements.*.csv` and `ETL.Issues.*.csv` when present |
 | Power BI templates | `<project_dir>/source/BI/PowerBI/**/*.pbit` |
 | Assessment output | `<project_dir>/assessment/` |
 
 Scan `.pbix` only to explain that it is unsupported; never process or stage it.
-Business use cases and their waves always come from the `scai assessment
-waves` tools over the registry, into `<project_dir>/artifacts/assessment/waves/`.
+Size-based waves come from `scai assessment waves` into
+`<project_dir>/artifacts/assessment/waves/`. Business use cases come from the
+`business-use-cases` skill over the registry, into
+`<project_dir>/artifacts/assessment/use-cases/`.
 Conversion CSVs under `.scai/` or the legacy `reports/` folders are for tooling. Point users at AIM Assessment (HTML report or the conversion-reports zip), not at those folders.
 
 ## Step 3: Confirm Scope
@@ -138,9 +142,11 @@ comma-separated token list **and** `assessment_conversion_issues` is `yes` or
 `no`, **do not wait**: those are the scope and Conversion Issues answers.
 Continue to Step 4. If only `assessment_options` is set, ask just the
 Conversion Issues yes/no below with one `ask_user_question` call and persist it
-to `assessment_conversion_issues` before Step 4. Data Lineage always runs;
-Power BI enrichment uses the templates registration already staged without
-another yes/no.
+to `assessment_conversion_issues` before Step 4. That answer holds for one
+assessment: once its report finishes, `configure()` stops returning it, so the
+next assessment asks again, while a run resumed before its report keeps it.
+Data Lineage always runs; Power BI enrichment uses the templates registration
+already staged without another yes/no.
 
 Otherwise use one `ask_user_question` call for three questions, in this order:
 the multi-select scope question, the Conversion Issues yes/no, and the report
@@ -150,7 +156,7 @@ name (default from `metadata_tools.py --show-assessment-name`):
 Business use cases, size-based waves of about 100–200 objects, standard
 analyses (including Dynamic SQL generate), lineage, and the report always run.
 What else do you want? Select all that apply:
-- Discovery (SQL Server, Teradata, or Redshift only)
+- Discovery (SQL Server, Teradata, Redshift, or Vertica only)
 - None of these
 ```
 
@@ -192,21 +198,28 @@ step is **four steps**:
    Synthesize each row of the common JSON contract from the exit code and
    artifact. Do not wrap those commands in Task. Do not call `configure` for
    each of them.
-3. **Then remaining LLM Tasks** (conversion-issues when in scope).
+3. **Then conversion issues beside size-based waves.** Once the CLI fan-out
+   has exited, send one tool-use message that dispatches the conversion-issues
+   Task (when in scope) and runs `scai assessment waves` yourself from
+   `project_dir`, with no options. Start the Task first, then the shell, then
+   `hub(mode="wait", confirm=true, cursor=<last>)` until the Task has returned.
+   Conversion issues writes only its own artifacts and `waves` writes only
+   `planning.wave` and `planning.waveRank`, so neither reads what the other
+   writes. When conversion issues is not in scope, run `waves` alone.
 4. **Then business use cases**, the last part of the assessment. Once the CLI
-   fan-out and every LLM child has returned, run `scai assessment waves anchors`
-   yourself, then dispatch the **lineage search** and the **other-objects
-   search** together and wait for both. Then merge their
-   drafts, build, rate and plan yourself, as subagent-dispatch.md § Business
-   use cases says. They read the exclusion findings and Power BI dependencies
-   the earlier steps wrote, and the plan writes the registry, so nothing else
-   runs beside them.
+   fan-out, conversion issues and `waves` have returned, dispatch the one
+   **business use cases** Task and wait for it. It finds the potential use
+   cases with `scai assessment use-cases discover`, reviews them like a
+   migration engineer, and returns the use cases it named
+   (subagent-dispatch.md § Business use cases). It reads the exclusion
+   findings and Power BI dependencies the earlier steps wrote, so nothing
+   else runs beside it.
 
 The project's one ETL platform gets one `scai assessment etl generate`, run by
 the parent in the CLI fan-out with `--review-mode generate-only`. Do not dispatch
-SSIS or Informatica review batches or an AI summary during assessment. If the
-user later asks AIM to analyze packages or workflows, ask all / some / one first
-(etl-assessment / informatica-assessment on-demand AI analysis), then review in
+SSIS, Informatica or DataStage review batches or an AI summary during assessment. If the
+user later asks AIM to analyze packages, workflows or jobs, ask all / some / one first
+(etl-assessment / informatica-assessment / datastage-assessment on-demand AI analysis), then review in
 batches of at most 10, one after another, never side by side.
 Business use cases wait for generate too.
 
@@ -229,7 +242,8 @@ the analyses run. In two or three plain sentences, with no table or checklist:
 - name every analysis you launched, e.g. "object exclusion, effort
   estimate, anti-patterns, dynamic SQL and SSIS"; say which are parent CLI
   commands and which are LLM tabs; say which are slow and why,
-  such as per-item review, and that business use cases and their waves come
+  such as per-item review, and that conversion issues and the size-based waves
+  run side by side once the CLI commands finish, and the business use cases come
   last because they build on these results;
 - say that each LLM child runs as its own tab above the conversation, where
   the user can watch it, and that any command it asks to run shows a
@@ -238,8 +252,9 @@ the analyses run. In two or three plain sentences, with no table or checklist:
 - say that on a large project the slow ones can run for many minutes, and that
   you post a short line every few minutes until they finish;
 - say how the user will know the step is done: you report each analysis as it
-  finishes, then you build the combined report (`assessment/report/index.html` and `assessment-report.zip`), which
-  ends the step.
+  finishes, then you build the combined report, which
+  ends the step. Do not write the report's file path in this message: the
+  app turns a path into an Open button, and nothing can be opened yet.
 
 **Update as they finish, and while they run.** Each time the hub wait returns,
 write one sentence, then wait again. When analyses finished, name them with
@@ -298,20 +313,17 @@ When Data Lineage returns a manifest, verify the manifest and
 `artifacts/assessment/powerbi/enrichment.json` exist. Do not inspect the
 registry to re-audit enrichment.
 
-The Business use cases row is the one you build after the merge
-(subagent-dispatch.md § Business use cases, step 5), with `wave_plan`,
-`top_use_cases`, `catalog`, `context` and `merge`. The two
-searches are not rows of their own; a failed one is named in that row's
-summary. When `wave_plan` is not null, verify it exists; otherwise fail with
-`error: "wave plan missing"`. A `null` plan with an `ok` status means no use
-case was deployable, which its summary says. The row is complete only
-when:
+The Business use cases row comes from the business-use-cases child's return
+(subagent-dispatch.md § Business use cases) and the files it wrote, with
+`workload`, `use_cases`, `candidates` and `health`. There is no wave plan
+for them yet. The row is complete only when:
 
 | Check | Failure result |
 |---|---|
-| `catalog` is present | `error: "catalog missing"` |
-| `catalog.use_cases` is at least 1 | `error: "no business use cases found"` |
-| The summary admits no skipped step ("did not call configure", "skipped waves catalog", "without the query tools") | `error: "required step skipped: <step>"` |
+| `review.json` exists at `output_json` | `error: "review missing"` |
+| `candidates.json` exists beside it and `candidates` counts at least one candidate | `error: "no candidates found"` |
+| `use_cases` is not empty | `error: "no business use cases found"` |
+| The summary admits no skipped step ("did not call configure", "skipped the check", "without the API") | `error: "required step skipped: <step>"` |
 
 Offer the retry for any of them in Step 8.
 
@@ -332,6 +344,11 @@ JSON it printed exists and is non-empty. That run writes no AI summary; the
 report builds its own from generate JSON. Do not fail the row for workflows
 still without AI analysis.
 
+The datastage-assessment row comes from the parent DataStage generate
+(subagent-dispatch.md § DataStage) in the same way: `ok` when that command
+exited 0 and the JSON it printed exists and is non-empty. Do not fail it for
+jobs still without AI analysis.
+
 Create a `results` table in this order:
 
 1. business-use-cases
@@ -343,7 +360,8 @@ Create a `results` table in this order:
 7. workload-insights
 8. etl-assessment
 9. informatica-assessment
-10. data-lineage
+10. datastage-assessment
+11. data-lineage
 
 Synthesize skipped rows for excluded/inapplicable analyses.
 
@@ -378,7 +396,8 @@ scai assessment report \
   --plugin-version "<plugin_version>" \
   --project-dir "<project_dir>" \
   [--ssis-json "<path>" when etl-assessment is ok, or failed only on pending packages] \
-  [--informatica-json "<path `scai assessment etl generate` printed>" when informatica-assessment is ok]
+  [--informatica-json "<path `scai assessment etl generate` printed>" when informatica-assessment is ok] \
+  [--datastage-json "<path `scai assessment etl generate` printed>" when datastage-assessment is ok]
 ```
 
 Do not pass `--output` on the common path. The CLI writes
@@ -388,7 +407,7 @@ sidecars in that folder), `assessment/assessment-report.zip`, and
 the index beside it. It needs Chrome, Edge, or Chromium. If the PDF cannot be
 rendered, the HTML is still written and the command fails.
 
-Always pass `--project-dir` and successful SSIS/Informatica outputs explicitly.
+Always pass `--project-dir` and successful SSIS/Informatica/DataStage outputs explicitly.
 Pass `--plugin-version` so the report names the plugin build; leave it out only
 when `VERSION` cannot be read.
 Other standard artifacts are auto-discovered. Do not write custom HTML. Record
@@ -418,45 +437,45 @@ optional Power BI enrichment counts, and any unresolved references.
 An `ok` row cites the child-generated stable
 `artifacts/assessment/data-lineage.json`.
 
-Label the first row **Business use cases**. Its summary gives the use case
-count next to what they cover, from `catalog`: "<n> use cases (<evidenced>
-evidenced, <proposals> to confirm, <ai_analysis> of them from AI analysis)
-covering <covered> of <deployable> objects". When `ai_analysis` is above zero,
-say in one plain line that those were deduced from the code of objects no
-export or report backs, and that each one lists what would confirm it, such as
-the BI layer that reads it. When `merge.dropped` is not empty, say how many AI
-suggestions were left out because a lineage use case already holds them. Then
-say why the rest is in no use case (the `estate` categories), so a plan that
-leaves most of the workload outside use cases is visibly incomplete. Those
-objects still migrate, in waves of their own under **Other objects**; never
-call them pending or failed. When
-much of it is data only, say that those tables and views have no
-loading or consuming code in the project and that their loaders should be
-requested from the customer. Then say which context the use cases were based
-on, from `context`: what was reviewed, and for every kind under `not_provided`
-that this project could have supplied, one plain line on what providing it would
-add (the scheduler export or SQL Server Agent jobs show which jobs really run;
-query logs show which outputs are still read) and that re-running the assessment
-with it makes the catalog more complete. When `context` is absent from an older
-run, say nothing about it. Then,
-when it returned `top_use_cases`, show them as a numbered list, at most three,
-in rank order.
-Each entry gives the name and its purpose in one line, then
-`<objects> objects (SQL <sql>, ETL <etl>, BI <bi>)`. When a use case has
-macros or BTEQ, add that count on the same line. Say that the first is
-recommended to migrate first, that each use case deploys its objects in
-dependency order, and that the dashboard's Wave Planning section lists every use
-case. Do not show wave numbers or confidence: each use case is migrated on its
-own, and confidence is internal. This is information, not a question: do not
-ask the user to choose here.
+Label the first row **Business use cases**. Its summary gives what the child
+found, from its return: "<n> use cases named from <candidates> potential ones
+(<reviewed> reviewed)". Present, in this order and in plain language:
 
-When the user later asks to start with another use case, keep the catalog as
-it is. Do not rewrite `planning.wave` from that selection yet: objects keep
-the size-based wave numbers from `scai assessment waves`. A later change will
-update CUR waves for a chosen use case.
+1. **The workload**: dialect, how much SQL, ETL and BI the registry holds, how
+   many objects are missing, the main subject areas. When the plugin settings
+   disagreed with what the registry holds (for example it recorded no ETL and
+   the registry has ETL units), say so and that the registry was believed.
+2. **The use cases named**, from `use_cases`, grouped by subject area. Each
+   entry gives the name, its purpose in one line, `<objects> objects`, and how
+   many are missing. They are not ranked: do not say which to migrate first.
+   Do not show internal ids, confidence scores or wave numbers: no wave plan
+   exists for these use cases yet.
+3. **The other potential use cases**: how many were found in total, how many
+   were reviewed, and the rest listed by subject area with a few example
+   names, from `review.json`.
+4. **What is wrong or missing in the registry**, from `health`: each kind of
+   problem in plain words with a count and what the user should do; the
+   ambiguous references that were resolved and with what evidence, and each
+   question the user has to answer (`ask_user`).
+5. One line that the user can ask about any use case named ("Tell me more
+   about the business use case <one of the names>"), or for a focused search
+   around a report, a process, a table or a description of a use case.
 
-A request for a wave or use case around an app, a process, a report or an
-object goes to `business-use-cases/SKILL.md` in on-demand mode.
+When `context` kinds were not provided and this project could have supplied
+them, say in one plain line what providing it would add (the scheduler export
+or SQL Server Agent jobs show which jobs really run; query logs show which
+outputs are still read) and that re-running the assessment with it makes the
+use cases more certain. This is information, not a question: do not ask the
+user to choose here.
+
+When the user later asks to start with another use case, keep `review.json` as
+it is. Do not rewrite `planning.wave` from that selection yet: objects keep the
+size-based wave numbers from `scai assessment waves`.
+
+A request for the use cases of a workload, or one around an app, a process, a
+report, an object or a description, goes to `business-use-cases/SKILL.md` in
+on-demand mode. A question about a use case already found ("tell me more about
+the business use case X") goes to it in explain mode.
 
 If any child failed, ask after the table:
 
@@ -488,7 +507,7 @@ Then perform On Completion. Do not stop after generating artifacts.
 
 | Request | Skill |
 |---|---|
-| Business use cases; a wave for an app, process, report or object | `business-use-cases/SKILL.md` |
+| Business use cases; a wave for an app, process, report or object; "tell me more about the business use case X" | `business-use-cases/SKILL.md` |
 | Size-based waves with a different size, prioritization patterns or mixed types | `waves-generator/SKILL.md` |
 | Exclusions | `object_exclusion_detection/SKILL.md` |
 | Effort | `effort-estimate/SKILL.md` |
@@ -498,6 +517,7 @@ Then perform On Completion. Do not stop after generating artifacts.
 | Discovery | `workload-insights/SKILL.md` after input collection |
 | SSIS | `etl-assessment/SKILL.md` |
 | Informatica | `informatica-assessment/SKILL.md` |
+| DataStage | `datastage-assessment/SKILL.md` |
 | Data Lineage / Power BI | `data-lineage/SKILL.md` after input collection |
 
 Data Migration & Validation and Testing readiness are registry-derived report
@@ -545,7 +565,7 @@ Present the closing message with:
   coverage counts deployable objects (no schemas, databases or missing
   references). Never quote two of these as if they were the same total;
 - summary table: Register, Convert, ETL conversion, Business use cases,
-  Object exclusion, Dynamic SQL, SSIS/Informatica, Missing objects;
+  Object exclusion, Dynamic SQL, SSIS/Informatica/DataStage, Missing objects;
 - 2–4 triggered findings only (staging ≥30%, unresolved external references,
   conversion friction, ETL risk, circular dependencies);
 - the Step 7 HTML export path;
@@ -577,8 +597,9 @@ user has just answered the setup machine's `continueToMigration` gate, so
 progress_setup(answers={"continue_to_migration": "true"})
 ```
 
-Act on that response as `setup/SKILL.md` describes — it walks git, the Snowflake
-target and the testing choice. Calling a bare `progress_setup()` here instead
+Act on that response as `setup/SKILL.md` describes — it walks git, workload
+prep (when an in-scope object depends on a missing one), the Snowflake target
+and the testing choice. Calling a bare `progress_setup()` here instead
 makes the machine put the same question to the user a second time. The same
 applies later: if the user reviews the report and *then* says to move on, submit
 the answer with that call. Do not load `../migrate-objects/SKILL.md` directly

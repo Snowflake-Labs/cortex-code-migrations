@@ -27,7 +27,7 @@ from typing import Optional, Set
 
 from sas_analyzer import SASParser, ComplexityScorer, TierClassifier, DependencyTracker, AssessmentReporter
 from sas_analyzer.source_io import egp_header_lines, read_sas_source
-from sas_analyzer import egp_extractor
+from sas_analyzer import behavior, egp_extractor
 import tables as tables_json
 
 SAS_SUFFIX = '.sas'
@@ -170,6 +170,11 @@ def main():
         script = parser.parse(content, filename=sas_file.name)
         script.line_endings_normalised = normalised
         script.line_offset = egp_header_lines(sas_file)
+        try:
+            script.behavior_findings = [f.as_dict(script.line_offset) for f in behavior.analyze(content)]
+        except Exception as e:   # a behavior-rule bug must never stop the assessment
+            print(f"  Warning: behavior analysis skipped for {sas_file.name}: {type(e).__name__}: {e}",
+                  file=sys.stderr)
         score = scorer.score_script(script)
         classification = classifier.classify_file(script)
         deps = dep_tracker.analyze_file(script)
@@ -201,6 +206,8 @@ def main():
         json_path = output_dir / 'assessment.json'
         reporter.write_json(assessment, str(json_path))
         print(f"  Written: {json_path}")
+
+        reporter.write_behavior_snippets(assessment, output_dir)
 
         tables_path = output_dir / 'tables.json'
         tables_json.seed(tables_path, graph['external_inputs'] + graph['macro_inputs'],
@@ -237,7 +244,7 @@ def main():
     print(f"  Complexity HIGH:       {complexity_dist.get('HIGH', 0):>4} ({complexity_dist.get('HIGH', 0)/total*100:.0f}%)")
     unrecognised = assessment['portfolio_summary'].get('unrecognised_procs') or {}
     if unrecognised:
-        print(f"  Unrecognised PROCs (LOW confidence): {', '.join(f'{k} x{v}' for k, v in unrecognised.items())}")
+        print(f"  Unrecognised PROCs (review manually): {', '.join(f'{k} x{v}' for k, v in unrecognised.items())}")
     print(f"{'='*60}")
 
 

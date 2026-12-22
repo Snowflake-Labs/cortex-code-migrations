@@ -72,7 +72,9 @@ internal sealed class WriteErrorRowsTranslator : IEtlIrElementToDbtArtifactTrans
 /// an edge out of a write starts at the write's own input, and an error edge passes through a
 /// <see cref="WriteErrorRowsTransformation"/>. A lookup that writes (a dimension or a combination)
 /// adds its technical key to the rows it passes on, which only its table holds, so its other edges
-/// keep reading its model.
+/// keep reading its model. An ODI write that something reads on is a staged datastore: the mapping
+/// states that the next component reads the table the write fills, so its edges keep reading the
+/// write's model too.
 /// </summary>
 internal static class WriteOutputRows
 {
@@ -83,12 +85,14 @@ internal static class WriteOutputRows
   /// <param name="edges">The graph's edges.</param>
   /// <param name="modelNames">Model name per node id; the error-rows node's is added.</param>
   /// <param name="writeModes">The write mode per node id, which tells a lookup that writes.</param>
+  /// <param name="keepStagedReads">True for ODI, whose writes that are read on are staged datastores.</param>
   /// <returns>The rewired edges.</returns>
   internal static List<DagEdge<Transformation>> Route(
     List<DagNode<Transformation>> nodes,
     List<DagEdge<Transformation>> edges,
     Dictionary<string, string> modelNames,
-    IReadOnlyDictionary<string, AiFirstProducerIrHydrator.TargetWriteMode> writeModes)
+    IReadOnlyDictionary<string, AiFirstProducerIrHydrator.TargetWriteMode> writeModes,
+    bool keepStagedReads = false)
   {
     var routed = new List<DagEdge<Transformation>>(edges);
     foreach (var write in nodes.Where(n => IsWrite(n.Element)).ToList())
@@ -101,8 +105,9 @@ internal static class WriteOutputRows
       }
 
       var upstream = inputs[0].From;
-      var addsTechnicalKey = writeModes.TryGetValue(write.Id, out var mode)
-        && mode.Kind is AiFirstProducerIrHydrator.TargetWriteKind.Scd2 or AiFirstProducerIrHydrator.TargetWriteKind.Combination;
+      var addsTechnicalKey = keepStagedReads
+        || (writeModes.TryGetValue(write.Id, out var mode)
+          && mode.Kind is AiFirstProducerIrHydrator.TargetWriteKind.Scd2 or AiFirstProducerIrHydrator.TargetWriteKind.Combination);
       foreach (var output in outputs)
       {
         if (!string.Equals(output.Label, ErrorEdgeLabel, StringComparison.OrdinalIgnoreCase))

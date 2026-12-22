@@ -172,6 +172,21 @@ class SfExecTests(unittest.TestCase):
         self.assertIn('run_with=only_compile=true', out)
         self.assertNotIn('EXECUTE IMMEDIATE FROM', out)
 
+    def test_compare_tie_keys_and_ignored_columns(self):
+        q = sf_exec.compare_query('T', ['K', 'V', 'R'], [['a', '1', '0.3']], tie_keys=['k'], ignore=['r'])
+        self.assertNotIn('"R"', q)
+        self.assertIn('t AS (SELECT C0 FROM m INTERSECT SELECT C0 FROM x)', q)
+        self.assertIn('AS TIED_DIFF', q)
+        self.assertIn('NULL::NUMBER AS TIED_DIFF', sf_exec.compare_query('T', ['K'], [['a']]))
+
+    def test_keyed_spec_parsing(self):
+        self.assertEqual(sf_exec._keyed(['a=k1, k2;B=x', 'c=y']), {'A': ['k1', 'k2'], 'B': ['x'], 'C': ['y']})
+
+    def test_tie_probe_query(self):
+        q = sf_exec.tie_probe_query({'S.TXN': ['acct_id', 'txn_dt']})
+        self.assertIn('GROUP BY "ACCT_ID", "TXN_DT" HAVING COUNT(*) > 1', q)
+        self.assertIn('AS TIED_GROUPS', q)
+
     def test_compare_types_and_quotes_columns_when_csv_has_dates_numbers_reserved(self):
         q = sf_exec.compare_query('S.OUT_T', ['ID', 'D', 'AMT', 'default'],
                                   [['a', '2024-01-02', '1.5', 'x'], ['b', '', '', "o'k"]])

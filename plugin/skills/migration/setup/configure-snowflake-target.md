@@ -9,7 +9,10 @@ license: Proprietary. See License-Skills for complete terms
 Invoked by the setup state machine once the user has opted into object
 migration after the continue gate and `chooseRunMode`. Conversion and assessment
 have already run — they don't need a Snowflake target, which is why this
-question waits until now.
+question waits until now. The one exception is the ETL database ingestion
+config before conversion, which asks Step 1 and Step 2 early because its
+`landing.database` is a Snowflake database. Its answers show here as the
+currently selected values.
 
 ## Step 1: Snowflake connection
 
@@ -115,6 +118,13 @@ The `configure()` response now carries `schema_status_*` and
   `database_name_unresolvable` below). Do **not** recreate.
 - `schema_status_metadata: error("…could not verify…still exists…")` → quote
   the message; re-check once the session is healthy. Do **not** recreate.
+- `schema_status_metadata: error("…metadata database changed from <OLD>…")`
+  → `<OLD>` may still run its orchestrator or workflows, so `<NEW>` is not
+  set up. Quote it; the user picks: back to `<OLD>`, wind `<OLD>` down then
+  re-check, or move anyway. Only on a confirmed move call
+  `configure(confirm_metadata_database_switch=true)`: `<OLD>` keeps billing.
+  A walker escalates instead.
+- `metadata_database_switched: <OLD> -> <NEW>` → tell the user once.
 - `schema_status_*: error("…")` (any other) → quote the error text to the
   user. Typical causes: PAT profile missing `token` / `token_file_path`, a
   connection name that is not in `~/.snowflake/connections.toml`, incomplete

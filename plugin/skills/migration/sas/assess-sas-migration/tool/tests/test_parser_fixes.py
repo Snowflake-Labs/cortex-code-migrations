@@ -259,11 +259,11 @@ class ClassifierTests(unittest.TestCase):
             [script], [ComplexityScorer().score_script(script)], [TierClassifier().classify_file(script)], {})
         self.assertEqual(files[0]['block_ranges'][0][0], on_disk)
 
-    def test_unrecognised_proc_low_confidence(self):
+    def test_unrecognised_proc_is_flagged_for_review(self):
         r = self._classify("proc tabulate data=lib.x; class a; table a; run;")
-        self.assertEqual(r['confidence'], 'LOW')
+        self.assertTrue(r['block_classifications'][0].get('unrecognised'))
         r = self._classify("proc delete data=work.x; run;")
-        self.assertEqual(r['confidence'], 'HIGH')
+        self.assertFalse(r['block_classifications'][0].get('unrecognised'))
 
 
 def _io(text):

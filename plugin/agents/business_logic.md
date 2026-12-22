@@ -29,6 +29,10 @@ Write rows that:
   most 255 UTF-16 units, an emoji counting 2; a `CHAR` / `VARCHAR` / `NCHAR` / `NVARCHAR` with no width holds 1): SQL Server
   silently truncates a longer one and the converted `STRING` parameter does not, so the row cannot
   compare.
+  A parameter that sets how many times a loop runs (`WHILE @i <= @Count`, a cursor or nested loop that writes
+  a row per pass) is a **size**, not a value: keep it at most 10, and the product of nested sizes at most 100,
+  never a type limit or a production volume. Capture runs every row against the source under one time limit,
+  and a row-by-row loader at full size outlasts it.
 
 The code picks the branch; the data decides whether the row returns anything. Every key in a row (ids,
 codes, names, statuses, date windows) must exist and pass that branch's predicates: take keys from

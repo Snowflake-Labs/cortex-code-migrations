@@ -21,14 +21,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from testbed_mining import hop, ssis, talend
-from testbed_mining.artifacts import ExistingTables, place_for_cur, write_artifacts
+from testbed_mining import hop, odi, ssis, talend
+from testbed_mining.artifacts import (
+    ExistingTables,
+    place_for_cur,
+    project_table_artifact_dirs,
+    write_artifacts,
+)
 
 # (platform, sniff, mine). A new platform adds one adapter row; serialization is shared.
 ADAPTERS = [
     (ssis.PLATFORM, ssis.sniff, ssis.mine),
     (talend.PLATFORM, talend.sniff, talend.mine),
     (hop.PLATFORM, hop.sniff, hop.mine),
+    (odi.PLATFORM, odi.sniff, odi.mine),
 ]
 
 
@@ -74,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--project-root",
         help="also copy artifacts into DIR/artifacts/{etl,tables}/<slug> "
-        "(the files.artifacts.path convert stamps / init reads)",
+        "(the files.artifacts.path convert stamps / init reads); DIR/artifacts/database "
+        "is scanned as --existing-tables so SQL-DDL tables suppress mined ones",
     )
     args = ap.parse_args(argv)
 
@@ -91,10 +98,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     platform, mine = adapter
 
+    # A known project already holds the SQL-DDL TABLE artifacts its registry points at; those
+    # suppress ours by default. Explicit --existing-tables / --existing-table add to that.
+    ddl_dirs = [Path(d) for d in args.existing_tables if Path(d).is_dir()]
+    if args.project_root:
+        ddl_dirs += project_table_artifact_dirs(Path(args.project_root))
     existing = ExistingTables.from_names(args.existing_table).merged(
-        ExistingTables.from_artifact_dirs(
-            Path(d) for d in args.existing_tables if Path(d).is_dir()
-        )
+        ExistingTables.from_artifact_dirs(ddl_dirs)
     )
     try:
         result = mine(

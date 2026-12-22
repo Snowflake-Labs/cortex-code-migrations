@@ -23,7 +23,8 @@ direction, so never judge direction from the side order. Without the key anchors
 - Proposed parent is the edge's other side and the direction holds → **ACCEPT**.
 
 ### correlated_groups — real correlation, with values the source uses?
-The backbone confirmed the group maps to a `branch_predicate` gap. Ask whether the source jointly implies
+An entry with `"retract": true` withdraws a group scai already holds and changes no data → **ACCEPT** it.
+Otherwise the backbone confirmed the group maps to a `branch_predicate` gap. Ask whether the source jointly implies
 the tuple (the columns co-vary in the same predicate/branch), or the pairing is coincidental.
 A `flag` entry also carries `anchors.ungrounded_values`: each `{tuple, table, column, literal, grounded_in}`
 is a tuple value found in no mined span of a column whose mined literals are `grounded_in`.

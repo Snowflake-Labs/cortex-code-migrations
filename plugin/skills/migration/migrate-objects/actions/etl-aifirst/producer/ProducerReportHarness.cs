@@ -351,6 +351,10 @@ internal sealed class ProducerMigrationDataService(
   public string? AiCustomSkillsPath => null;
 
   public bool OutputAiSkills => false;
+
+  // Arrived on IMigrationDataService with engine 211.0.0. Off: the report run never evaluates SQL Server
+  // CREATE TRIGGER statements, which is also what an unset migration answers.
+  public bool EnableSqlServerTriggers => false;
 }
 
 /// <summary>

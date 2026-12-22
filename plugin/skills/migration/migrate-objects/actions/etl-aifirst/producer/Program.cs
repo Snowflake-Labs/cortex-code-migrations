@@ -105,6 +105,13 @@ internal static class Program
     var novelOrchestration = Array.IndexOf(args, "--novel-orchestration") >= 0;
     var relineage = Array.IndexOf(args, "--relineage") >= 0;
     var targetProbe = Array.IndexOf(args, "--target-probe") >= 0;
+
+    // --platform=<id>: the driver's platform identity (its TABLE_PLATFORM). `=` form because every
+    // bare `--` token is a flag and everything else is positional. See DialectPlatform.Resolve.
+    var declaredPlatform = args
+      .Where(a => a.StartsWith("--platform=", StringComparison.Ordinal))
+      .Select(a => a["--platform=".Length..])
+      .LastOrDefault();
     if (targetProbe)
     {
       try
@@ -167,7 +174,7 @@ internal static class Program
     if (positional.Length is < 2 or > 3)
     {
       Console.Error.WriteLine(
-        "usage: aifirst-migrate [--no-shim] <producer-ir.json> <output-root> [source-document]");
+        "usage: aifirst-migrate [--no-shim] [--platform=<id>] <producer-ir.json> <output-root> [source-document]");
       return 2;
     }
 
@@ -182,7 +189,7 @@ internal static class Program
     {
       try
       {
-        return RunRelineage(irPath, outRoot, positional.Length == 3 ? positional[2] : null);
+        return RunRelineage(irPath, outRoot, positional.Length == 3 ? positional[2] : null, declaredPlatform);
       }
       catch (Exception ex)
       {
@@ -199,7 +206,14 @@ internal static class Program
 
     try
     {
-      var files = Run(irPath, outRoot, noShim, sourceDocument);
+      // --target-ddl=<file|dir> (repeatable): the target tables' DDL in the migration project. ODI
+      // resolves the update key a writer names (UPDATE_KEY) to its columns there.
+      var targetDdl = args
+        .Where(a => a.StartsWith("--target-ddl=", StringComparison.Ordinal))
+        .Select(a => a["--target-ddl=".Length..])
+        .Where(p => p.Length > 0)
+        .ToList();
+      var files = Run(irPath, outRoot, noShim, sourceDocument, declaredPlatform, targetDdl);
       Console.WriteLine($"OK: {files.Count} file(s) written under {outRoot}");
       return 0;
     }
@@ -210,8 +224,9 @@ internal static class Program
     }
   }
 
-  private static IReadOnlyList<string> Run(
-    string irPath, string outRoot, bool noShim, string? sourceDocument)
+  internal static IReadOnlyList<string> Run(
+    string irPath, string outRoot, bool noShim, string? sourceDocument, string? declaredPlatform,
+    IReadOnlyList<string>? targetDdl = null)
   {
     if (!File.Exists(irPath))
     {
@@ -229,7 +244,8 @@ internal static class Program
     // UnsupportedTransformation issue code and the context's IssueForExceptionOnPipelineElement both
     // need this to stop writing Informatica/SSIS-coded EWIs into non-native platforms' .sql, same as
     // ProducerReports.Emit already does for the CSV sink below).
-    var platformId = sourceDocument is null ? "unstated" : Path.GetExtension(sourceDocument).TrimStart('.');
+    var platformId = DialectPlatform.Resolve(
+      sourceDocument is null ? "unstated" : Path.GetExtension(sourceDocument).TrimStart('.'), declaredPlatform);
 
     // ---- the SSIS semantics shim, then hydrate ------------------------------------------------
     // SPIKE 2: `--no-shim` runs ShimSteps.None, which hydrates the framework IR VERBATIM. That is
@@ -250,7 +266,13 @@ internal static class Program
       Console.WriteLine($"  rewrite   : {r}");
     }
 
-    var ir = AiFirstProducerIrHydrator.Hydrate(shimmed, platformId);
+    var targetKeys = targetDdl is { Count: > 0 } ? ProducerTargetKeys.Load(targetDdl) : null;
+    if (targetKeys is not null)
+    {
+      Console.WriteLine($"target ddl  : {targetKeys.KeyCount} named key(s) from {string.Join(", ", targetDdl!)}");
+    }
+
+    var ir = AiFirstProducerIrHydrator.Hydrate(shimmed, platformId, targetKeys);
     Console.WriteLine(
       $"hydrated    : {ir.Pipeline.Nodes.Count} node(s), {ir.Pipeline.Edges.Count} edge(s)");
 
@@ -299,6 +321,8 @@ internal static class Program
     // Keeping them is what makes ETL.Issues and ETL.Elements possible at all.
     var assessment = new RecordingEtlAssessmentBuilder();
     var ewiInformation = new EwiInformationService(new EwiModelReader(logger));
+    // ODI: a read of a table a flow writer also loads reads the table after every write (ProducerFlowWriters.cs).
+    var tableReads = DialectPlatform.IsOdi(platformId) ? ProducerTableReads.Of(ir.FlowWritersByNodeId) : null;
     var ctx = new AiFirstProducerDataFlowContext(
       ir.Pipeline,
       ir.ModelNamesByNodeId,
@@ -310,7 +334,8 @@ internal static class Program
         ? "producer://" + unitName
         : Path.GetFileName(sourceDocument),
       sourceRelationsByNodeId: ir.SourceRelationsByNodeId,
-      platformId: platformId);
+      platformId: platformId,
+      tableReads: tableReads);
 
     // ---- production translators: the whole registered set, not one -------------------------
     // This is the change that makes the entry point PLATFORM-GENERAL. It previously did
@@ -356,6 +381,9 @@ internal static class Program
     // Both exclusions matter: a suffix/name match on modelName alone previously let one node's
     // "summary" collide with another's "int_customer_summary" and stamped the wrong file.
     var modelFileRelativePathByNodeId = new Dictionary<string, string>(StringComparer.Ordinal);
+    var modelNameByNodeId = new Dictionary<string, string>(StringComparer.Ordinal);
+    var tableReadersAfter = new Dictionary<string, (string Path, IReadOnlyList<string> After)>(StringComparer.Ordinal);
+    var modelPathByNodeId = new Dictionary<string, string>(StringComparer.Ordinal);
     int ok = 0, substituted = 0, empty = 0, threw = 0;
     foreach (var node in ir.Pipeline.Nodes)
     {
@@ -366,6 +394,24 @@ internal static class Program
       // TargetTranslator directly with no loop at all) cannot inherit whichever node happened to
       // translate last.
       ctx.SetCurrentElement(node.Id);
+
+      // The engine UNION ALLs writers of one bare table name into one mart; a target that must not
+      // join it gets a distinct key (HydratedIr.EngineTableKeysByNodeId), and its relation is restored
+      // below (real table or flow-writer model). Engine issues name the qualified table, never the key.
+      string? realTable = null;
+      string? qualifiedTable = null;
+      string? relation = null;
+      string? flowOf = null;
+      if (ir.EngineTableKeysByNodeId?.TryGetValue(node.Id, out var engineKey) == true
+        && node.Element is TargetTransformation keyedTarget)
+      {
+        realTable = keyedTarget.TableName;
+        qualifiedTable = string.Join('.', new[] { keyedTarget.Database, keyedTarget.SchemaName, realTable }.Where(p => !string.IsNullOrEmpty(p)));
+        relation = ir.FlowWritersByNodeId?.TryGetValue(node.Id, out flowOf) == true ? ir.ModelNamesByNodeId[node.Id] : realTable;
+        keyedTarget.TableName = engineKey;
+        ctx.SetEngineTableKey(engineKey, qualifiedTable);
+      }
+
       try
       {
         var results = unit.Translate(node.Element, ctx);
@@ -383,11 +429,59 @@ internal static class Program
 
         strategyMacros.AddRange(results.OfType<DbtMacro>());
 
+        if (relation is not null && query is MartQueryForDbt keyedMart)
+        {
+          query = keyedMart with { Alias = relation };
+          if (flowOf is not null)
+          {
+            query = ProducerFlowWriters.Apply(
+              (MartQueryForDbt)query, qualifiedTable!, ir.ModelNamesByNodeId[flowOf], ir.SinkWritesByNodeId?.GetValueOrDefault(node.Id));
+            Console.WriteLine($"  flow   {node.Id,-30} own relation, after {ir.ModelNamesByNodeId[flowOf]}");
+          }
+        }
+
         // The OLE DB Command translator tags its mart `oledb_command`, an SSIS name.
         if (query is MartQueryForDbt { Transformation: OleDbCommandTransformation } commandMart
           && !DialectPlatform.IsSsisNative(platformId))
         {
           query = commandMart with { Metadata = commandMart.Metadata with { Tags = null } };
+        }
+
+        if (query is StagingQueryForDbt staging
+          && ir.TableColumnReadsByNodeId?.Contains(node.Id) == true
+          && ProducerSourceColumns.Apply(staging) is var read
+          && !ReferenceEquals(read, staging))
+        {
+          query = read;
+          Console.WriteLine($"  read   {node.Id,-30} table source columns");
+        }
+
+        if (query is MartQueryForDbt computedMart
+          && ProducerTargetExpressions.Apply(
+            computedMart, ctx, ir.KnownIdenticalFunctions, ir.ConcatNullAsEmpty,
+            ir.SequencesByNodeId?.GetValueOrDefault(node.Id)) is var computed
+          && !ReferenceEquals(computed, computedMart))
+        {
+          query = computed;
+          Console.WriteLine($"  computed {node.Id,-28} target column expressions");
+        }
+
+        if (query is MartQueryForDbt unfedMart
+          && (ir.UnmappedTargetColumnsAreNull || ProducerUnmappedTargetColumns.HasNotInserted(unfedMart.Transformation))
+          && ProducerUnmappedTargetColumns.Apply(unfedMart) is var filled
+          && !ReferenceEquals(filled, unfedMart))
+        {
+          query = filled;
+          Console.WriteLine($"  nulled {node.Id,-29} unmapped target columns");
+        }
+
+        // A target that states its schema writes there exactly. The engine's target translator leaves
+        // TargetSchema unset; the same absolute-schema metadata its landing path uses carries it.
+        if (query is MartQueryForDbt { Transformation: TargetTransformation { SchemaName: { Length: > 0 } schema } } placed
+          && placed.Metadata.TargetSchema is null)
+        {
+          query = placed with { Metadata = placed.Metadata with { TargetSchema = schema, TargetSchemaIsAbsolute = true } };
+          Console.WriteLine($"  schema {node.Id,-30} {schema}");
         }
 
         if (ir.WriteModesByNodeId.TryGetValue(node.Id, out var writeMode))
@@ -398,6 +492,13 @@ internal static class Program
 
         var model = DbtModelFactory.CreateModel(query, ctx);
         models.Add(model);
+        modelNameByNodeId[node.Id] = model.Name;
+        modelPathByNodeId[node.Id] = Path.Combine(model.GetModelPathParts().Append(model.Name + ".sql").ToArray());
+        if (tableReads?.AfterWrites(node.Id, ir.Pipeline.Edges.Where(e => e.To.Id == node.Id).Select(e => e.From.Id)) is { Count: > 0 } after)
+        {
+          tableReadersAfter[node.Id] = (Path.Combine(model.GetModelPathParts().Append(model.Name + ".sql").ToArray()), after);
+          Console.WriteLine($"  reads  {node.Id,-30} the table, after {string.Join(", ", after.Select(a => ir.ModelNamesByNodeId[a]))}");
+        }
 
         // "Renderable" is not "translated". A swallowed exception yields a placeholder that looks
         // fine, so the logger is what distinguishes them.
@@ -427,6 +528,12 @@ internal static class Program
       }
       finally
       {
+        if (realTable is not null && node.Element is TargetTransformation restored)
+        {
+          restored.TableName = realTable;
+        }
+
+        ctx.SetEngineTableKey(null, null);
         ctx.SetCurrentElement(null);
       }
     }
@@ -464,7 +571,11 @@ internal static class Program
     var dbtProjectDir = Path.Combine(unitDir, dataFlowDirectoryName);
     Directory.CreateDirectory(dbtProjectDir);
     WriteClockColumns(unitDir, ir);
-    WriteSinkWrites(unitDir, ir);
+    WriteSinkWrites(unitDir, ir, platformId);
+    WriteUnmappedTargetColumns(unitDir, ir, modelNameByNodeId);
+    // ODI: a read of a table another mapping of the unit writes runs after the writers.
+    var crossMappingReads = ProducerCrossMappingReads.Resolve(ir, modelNameByNodeId);
+    ProducerCrossMappingReads.Write(unitDir, crossMappingReads);
 
     // The unit's named parameters and variables, one engine variable definition each. They drive
     // dbt_project.yml `vars:` here and the CONFIG / --vars task graph below; none means both stay as
@@ -489,6 +600,13 @@ internal static class Program
     }
 
     new DbtModelsWriter(fileSystem, logger).WriteModels(models, dbtProjectDir);
+    foreach (var (path, after) in tableReadersAfter.Values)
+    {
+      var file = Path.Combine(dbtProjectDir, "models", path);
+      File.WriteAllText(file, ProducerTableReads.OrderAfter(File.ReadAllText(file), after.Select(a => ir.ModelNamesByNodeId[a])));
+    }
+
+    ProducerCrossMappingReads.OrderAfterWriters(Path.Combine(dbtProjectDir, "models"), crossMappingReads, modelPathByNodeId);
 
     // ---- TIER-2 PROVENANCE INTO THE ARTIFACT ------------------------------------------------
     // Ordered immediately after the writer, because it amends files the writer just produced and
@@ -530,8 +648,15 @@ internal static class Program
     // whose content is entirely static. A producer cannot call it, so the text is duplicated —
     // two of the must-create files are unreachable purely because of an access modifier.
     // Writing them through the production DbtMacroWriter proves the writer itself is reusable.
-    new DbtMacroWriter(fileSystem, logger).WriteMacros(
-      DefaultMacros().Concat(strategyMacros.DistinctBy(m => m.Name)), dbtProjectDir);
+    // A model pinned to an absolute schema needs the engine's name-generation overrides, exactly as
+    // its own project generator adds them; inert for a project with no such model.
+    var macros = DefaultMacros().Concat(strategyMacros.DistinctBy(m => m.Name));
+    if (models.OfType<DbtModel>().Any(m => m.RequiresAbsoluteSchemaMacros))
+    {
+      macros = DbtExplicitLocationMacros.AppendMissing(macros);
+    }
+
+    new DbtMacroWriter(fileSystem, logger).WriteMacros(macros, dbtProjectDir);
 
     // ---- orchestration SQL -----------------------------------------------------------------
     // WRITTEN ONLY WHEN THE IR NAMED A CONTAINER. Emitting nothing is the deliberate alternative to
@@ -678,7 +803,7 @@ internal static class Program
   /// one the models were built from. The MODEL FILE STEMS are read off disk exactly as the first pass
   /// reads them, so a lineage row still names what a <c>ref()</c> names.
   /// </remarks>
-  private static int RunRelineage(string irPath, string outRoot, string? sourceDocument)
+  private static int RunRelineage(string irPath, string outRoot, string? sourceDocument, string? declaredPlatform)
   {
     if (!File.Exists(irPath))
     {
@@ -686,7 +811,8 @@ internal static class Program
     }
 
     var logger = new CapturingLogger();
-    var platformId = sourceDocument is null ? "unstated" : Path.GetExtension(sourceDocument).TrimStart('.');
+    var platformId = DialectPlatform.Resolve(
+      sourceDocument is null ? "unstated" : Path.GetExtension(sourceDocument).TrimStart('.'), declaredPlatform);
     var ir = AiFirstProducerIrHydrator.Hydrate(File.ReadAllText(irPath), platformId);
     var modelsRoots = Directory.Exists(Path.Combine(outRoot, "Output", "ETL"))
       ? Directory.GetDirectories(Path.Combine(outRoot, "Output", "ETL"), "models", SearchOption.AllDirectories)
@@ -1097,17 +1223,51 @@ internal static class Program
   /// source's rows on both sides, and its rows are compared on those keys. Nothing is written when
   /// the unit writes no table.
   /// </summary>
-  private static void WriteSinkWrites(string unitDir, AiFirstProducerIrHydrator.HydratedIr ir)
+  private static void WriteSinkWrites(string unitDir, AiFirstProducerIrHydrator.HydratedIr ir, string platformId)
   {
     var tables = ir.Pipeline.Nodes
       .Where(node => ir.SinkWritesByNodeId?.ContainsKey(node.Id) == true)
-      .Select(node => ir.SinkWritesByNodeId![node.Id])
-      .Select(sink => new Dictionary<string, object>
+      .Select(node =>
       {
-        ["table"] = sink.Table,
-        ["transform"] = sink.Transform,
-        ["mode"] = sink.Mode,
-        ["keys"] = sink.Keys,
+        var sink = ir.SinkWritesByNodeId![node.Id];
+        var entry = new Dictionary<string, object>
+        {
+          ["table"] = sink.Table,
+          ["transform"] = sink.Transform,
+          ["mode"] = sink.Mode,
+          ["keys"] = sink.Keys,
+        };
+
+        if (node.Element is TargetTransformation { SchemaName: { Length: > 0 } schema }
+          && DialectPlatform.IsOdi(platformId))
+        {
+          entry["schema"] = schema;
+        }
+
+        // Stated only when they apply (ODI update keys), so other platforms' files do not change.
+        if (sink.KeyIssue is not null)
+        {
+          entry["key_issue"] = sink.KeyIssue;
+          Console.WriteLine($"  KEYS   {sink.Transform,-30} {sink.KeyIssue}: {sink.KeyNote}");
+        }
+
+        if (sink.KeyNote is not null)
+        {
+          entry["key_note"] = sink.KeyNote;
+        }
+
+        if (sink.KeySource is not null)
+        {
+          entry["key_source"] = sink.KeySource;
+        }
+
+        if (sink.WriteNote is not null)
+        {
+          entry["write_note"] = sink.WriteNote;
+          Console.WriteLine($"  WRITE  {sink.Transform,-30} {sink.Mode}: {sink.WriteNote}");
+        }
+
+        return entry;
       })
       .ToList();
     if (tables.Count == 0)
@@ -1121,6 +1281,51 @@ internal static class Program
         new Dictionary<string, object> { ["tables"] = tables },
         new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");
     Console.WriteLine($"sink writes : {SinkWritesFileName} written for {tables.Count} table(s)");
+  }
+
+  internal const string UnmappedTargetColumnsFileName = "unmapped_target_columns.json";
+
+  /// <summary>
+  /// Writes <c>unmapped_target_columns.json</c> beside the unit's dbt project: per target model, the
+  /// columns the mapping states that no input feeds, with the type a typed NULL for each is written
+  /// with. Read from the IR and not from the rendered SQL, so it holds when the engine's mart was
+  /// replaced afterwards: ai-fill writes the columns into a model-authored mart from it, and Gate B
+  /// reads it to accept a typed NULL for exactly these columns. Only for a table that sets
+  /// <c>unmapped_target_columns_are_null</c>; nothing is written when no target has one.
+  /// </summary>
+  private static void WriteUnmappedTargetColumns(
+    string unitDir, AiFirstProducerIrHydrator.HydratedIr ir, IReadOnlyDictionary<string, string> modelNameByNodeId)
+  {
+    if (!ir.UnmappedTargetColumnsAreNull)
+    {
+      return;
+    }
+
+    var tables = ir.Pipeline.Nodes
+      .Where(node => node.Element is TargetTransformation && modelNameByNodeId.ContainsKey(node.Id))
+      .Select(node => (node, unfed: ProducerUnmappedTargetColumns.Unfed((TargetTransformation)node.Element)))
+      .Where(t => t.unfed.Count > 0)
+      .Select(t => new Dictionary<string, object>
+      {
+        ["node"] = t.node.Id,
+        ["model"] = modelNameByNodeId[t.node.Id],
+        ["table"] = ((TargetTransformation)t.node.Element).TableName,
+        ["columns"] = t.unfed.Values
+          .Select(c => new Dictionary<string, string> { ["name"] = c.Name, ["type"] = ProducerUnmappedTargetColumns.TypeOf(c) })
+          .ToList(),
+      })
+      .ToList();
+    if (tables.Count == 0)
+    {
+      return;
+    }
+
+    File.WriteAllText(
+      Path.Combine(unitDir, UnmappedTargetColumnsFileName),
+      System.Text.Json.JsonSerializer.Serialize(
+        new Dictionary<string, object> { ["tables"] = tables },
+        new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");
+    Console.WriteLine($"unmapped    : {UnmappedTargetColumnsFileName} written for {tables.Count} table(s)");
   }
 
   // Copied from the fixture, which duplicated it from the engine's private static

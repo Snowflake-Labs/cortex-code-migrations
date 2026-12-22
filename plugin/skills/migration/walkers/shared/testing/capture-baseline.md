@@ -22,7 +22,9 @@ IDENTITY*). No helper, no repair — never inside the procedure.
 
 Do what `fix` says. Fixing a `failing` case means editing the YAML without losing coverage — never drop or omit a
 row, never `ALTER` the source; then re-run `run`. *No case tests anything* →
-its `fix`: one error on every case whatever the inputs is the fixture or the source; otherwise §7. Never edit WAVE_SRC or a table unit's CSV. Before spawning
+its `fix`: one error on every case whatever the inputs is the fixture or the source; otherwise §7. A capture that runs out its time limit on a routine
+that loops once per row: lower each row's size parameters (loop counts) to at most 10, keeping every row, then
+re-run `run` once; a second timeout at that size is not the size — escalate with it, never wait it out again. Never edit WAVE_SRC or a table unit's CSV. Before spawning
 `sandbox_specialist` (`task=captureBaseline`, the reply's `detail`), apply the fixture-rows test in
 [general_task §3](../../../../../agents/general_task.md#3-rules): a failure on every legal dataset is a source
 defect — escalate, do not spawn. A source error that `files.source` would not raise against its own tables (an

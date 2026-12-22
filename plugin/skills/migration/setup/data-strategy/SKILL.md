@@ -71,7 +71,7 @@ Make the Iceberg support boundary explicit when presenting the choice: the suppo
 pick **native** tables. When the user picks Iceberg the wizard then asks the **spec** (v2 default, or v3)
 and, after the extraction strategy, the **load mode** (`ADD_FILES_COPY` default, or `FULL_INGEST`); both
 persist to `plugin.yml` (`data_migration_iceberg_spec` / `data_migration_load_mode`). PostgreSQL
-offers only v2 and `ADD_FILES_COPY`.
+offers v2 or v3 and only `ADD_FILES_COPY`.
 
 ### Extraction prerequisite contract
 

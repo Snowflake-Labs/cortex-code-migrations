@@ -98,6 +98,10 @@ with no reversible default, or the source cannot run on any dataset: `walk(actio
 asks=[…], cause="sql|infra|data", reason=…)`, then return `stuck`. `asks` are real options; what has
 a route (a `fix`, `failed="sql"`, a helper) is no escalation.
 
+A send that says a person skipped the object settles it: it is already out of scope and recorded,
+never done. Make no further `walk` call for it (no `done` with `outcome="excluded"`, no `finish`, no
+new escalation) and return `stuck` with `notes` "skipped by a person".
+
 ## 6. Finish
 
 When `do` says every task is done: `walk(action="finish")`; a `refused` task → `walk next`, do

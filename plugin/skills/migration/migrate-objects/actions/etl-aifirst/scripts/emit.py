@@ -13,10 +13,12 @@ thing that is legitimately hardcoded here.
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import schema_map
 from identify import (CONTAINER_ROLES, DERIVED, MISSING, MODEL, NO_SLOT,
                       NO_SLOT_DETAIL_VOCABULARY, RESIDUE, SOURCE, TABLE,
                       Identification, Port, TableSection)
@@ -256,6 +258,21 @@ def scan(text: str, quotes=("'",), ref_delims=None, extra="$", escape=None
     return out
 
 
+
+# A SQL string literal ('' escapes a quote), a quoted identifier, or a comment: text no rewrite may change.
+_QUOTED_OR_COMMENT = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\*.*?\*/", re.S)
+
+
+def _sub_outside_quoted(pat: re.Pattern[str], repl: Callable[[re.Match[str]], str], text: str) -> str:
+    """`pat.sub(repl, text)` applied only to the SQL tokens outside literals, quoted names and comments."""
+    out, pos = [], 0
+    for m in _QUOTED_OR_COMMENT.finditer(text):
+        out += [pat.sub(repl, text[pos:m.start()]), m.group(0)]
+        pos = m.end()
+    out.append(pat.sub(repl, text[pos:]))
+    return "".join(out)
+
+
 class Emitter:
     def __init__(self, idn: Identification):
         self.idn = idn
@@ -267,12 +284,25 @@ class Emitter:
         # -- see table_data_only for the defect that requires it.
         self.et = table_data_only(self.table["dialect"].get("expression_translation"))
         self.slots: list[Slot] = []
+        # I-68 (`column_propagation.qualify_colliding_inputs`): owner-named references
+        # (`INSTANCE.FIELD`) an output column resolved, their qualified names after a join split,
+        # and the field edge behind each InputColumns entry. Empty unless the table sets the flag.
+        self._qualify = bool((self.table.get("column_propagation") or {})
+                             .get("qualify_colliding_inputs"))
+        self._owner_refs: list[tuple[str, str, object, str]] = []
+        self._owner_q: dict[int, str] = {}
+        self._in_edges: dict[str, list] = {}
+        self._cur_out: tuple[str, str] | None = None
         # (ir_field, raw, transformed) per element_fields read that a declared transform
         # rewrote. Kept because a transform is the one place a table can destroy the
         # distinction between two elements, and the loss is invisible afterwards: only
         # the OUTPUT reaches the IR. See collapsed_transforms.
         self.transformed_reads: list[tuple[str, str, str]] = []
         self.ai = self._load_sidecar()
+        # The physical schema each logical qualifier the document states maps to, when the table
+        # declares a `structure.schema_map` (ODI's Topology is not in its export). Absent, no schema
+        # is ever written.
+        self.schema_map = schema_map.load(self.table, self.idn.xml_path)
         self._assert_fact_rules_distinct()
         self._assert_attr_residue_usable()
 
@@ -420,10 +450,15 @@ class Emitter:
         return data.get("elements") or {}
 
     def ai_for(self, el) -> dict:
-        """The sidecar entry for an element, matched on its display name then its key."""
+        """The sidecar entry for an element, matched on its display name then its key.
+
+        `instance_name` is the census-time `idn.elements` key (the IR node id). The producer
+        keys an entry by it when the display name repeats in the document, so a repeated
+        name never resolves here (it is not a key) and each element finds its own entry."""
         if not self.ai:
             return {}
-        for key in (self.element_name(el), getattr(el, "name", None), el.where):
+        for key in (self.element_name(el), getattr(el, "name", None),
+                    getattr(el, "instance_name", None), el.where):
             if key and key in self.ai:
                 return self.ai[key]
         return {}
@@ -631,6 +666,8 @@ class Emitter:
             upstream_named = self.pol["input_column_naming"] == "UPSTREAM_FIELD"
             col_name = fe.from_field if upstream_named else local.name
             inputs.append(self.column_json(local, col_name, None))
+            if self._qualify:
+                self._in_edges.setdefault(name, []).append(fe)
             # INDEX FROM `inputs`, NOT FROM enumerate(inbound). The loop used
             # `enumerate`, so every field edge whose `to_field` resolved to no local port
             # advanced the index while `inputs` did not -- and from that point on the slot
@@ -775,13 +812,21 @@ class Emitter:
                 return lex, [f"unresolved column reference '{lex}'"], []
             return up[1], [], ["lineage_reference_resolution"]
         ci = self.syn.get("case_insensitive_resolution", True)
-        target = by_lower.get(lex.lower() if ci else lex)
+        target, owner = by_lower.get(lex.lower() if ci else lex), None
+        if target is None:
+            target, owner = self._qualified_input(el, lex, by_lower, ci)
         if target is None:
             return lex, [f"unknown identifier '{lex}' (function or unresolved reference)"], []
         if self.is_local(target) and depth < 8:
             inner, r, tr = self.resolve(el, target, rename, by_lower, connected_in, depth + 1)
             return f"({inner})", r, tr + ["port_policy.inline_local_variables"]
         if self.is_input(target):
+            bare = rename.get(target.name, target.name)
+            if owner is not None and self._qualify and self._cur_out is not None:
+                # I-68: a marker, not the bare name, until propagate_columns knows whether a
+                # join upstream split this name by owner. qualify_owner_refs replaces it.
+                self._owner_refs.append((*self._cur_out, owner, bare))
+                return f"\x00{len(self._owner_refs) - 1}\x00", [], []
             if target.name in rename:
                 return rename[target.name], [], []
             if target.name not in connected_in and target.default_value:
@@ -793,6 +838,26 @@ class Emitter:
                 return dv, [], ["default_value_policy.literal_default_on_unconnected_input"]
             return target.name, [], []
         return target.name, [], []
+
+    def _qualified_input(self, el, lex: str, by_lower: dict[str, Port], ci: bool):
+        """`INSTANCE.FIELD` -> the input port of `el` that a field edge states is fed by that
+        upstream field, or None. Read from lineage, never by bare name: after a join two inputs
+        can share a field name. Zero or several edges is None, so the reference stays RESIDUE.
+        The field edge is returned with the port: it names the reference's owner."""
+        qual, sep, field = lex.rpartition(".")
+        if not sep:
+            return None, None
+        norm = str.lower if ci else str
+        hits = {}
+        for fe in self.idn.inbound(el.instance_name):
+            up = self.idn.elements.get(fe.from_instance)
+            if up is not None and norm(up.display_name) == norm(qual) \
+                    and norm(fe.from_field) == norm(field):
+                hits[fe.to_field] = fe
+        if len(hits) != 1:
+            return None, None
+        (to_field, fe), = hits.items()
+        return by_lower.get(norm(to_field)), fe
 
     def resolve(self, el, p: Port, rename: dict[str, str],
                 by_lower: dict[str, Port], connected_in: set[str],
@@ -2741,6 +2806,8 @@ class Emitter:
         pol.setdefault("stop_at_kinds", [])
         pol.setdefault("stop_at_roles", [])
         pol.setdefault("accumulate_kinds", [])
+        pol.setdefault("extend_input_columns", False)
+        pol.setdefault("qualify_colliding_inputs", False)
         pol.setdefault("algorithm_id", "predecessor_column_propagation.v1")
         if pol["mode"] not in ("NONE", "ACCUMULATE", "FILL_WHEN_UNDECLARED"):
             raise ValueError(
@@ -2837,6 +2904,43 @@ class Emitter:
                     and not (el is not None and el.kind_raw in accumulate_kinds))
 
         memo: dict[str, list[dict]] = {}
+        splits: dict[str, tuple[dict[str, dict[str, str]], list[str]]] = {}
+
+        anc_memo: dict[str, set[str]] = {}
+
+        def ancestors(nid: str) -> set[str]:
+            if nid not in anc_memo:
+                anc_memo[nid] = set()
+                for p in preds.get(nid, []):
+                    anc_memo[nid] |= {p} | ancestors(p)
+            return anc_memo[nid]
+
+        def owner_input(nid: str, up: str, inputs: list[str]) -> str | None:
+            """The one input of `nid` that `up` is, or feeds; None when none or several do."""
+            hit = [p for p in inputs if p == up or up in ancestors(p)]
+            return hit[0] if len(hit) == 1 else None
+
+        def owner_split(nid: str, from_preds: list) -> dict[str, dict[str, str]]:
+            """I-68: a name two inputs of `nid` both carry becomes one column per input, named
+            `<input>__<name>`, when a downstream owner-named reference (`INSTANCE.FIELD`) reads
+            it from exactly one of them. Names nobody reads by owner keep first-wins."""
+            holders: dict[str, list[tuple[str, str]]] = {}
+            for p, cols in from_preds:
+                for c in cols:
+                    hs = holders.setdefault(c["Name"].lower(), [])
+                    if p not in (h for h, _ in hs):
+                        hs.append((p, c["Name"]))
+            split: dict[str, dict[str, str]] = {}
+            for key, hs in holders.items():
+                inputs = [p for p, _ in hs]
+                if len(inputs) > 1 and any(
+                        fe.from_field.lower() == key and nid in ancestors(node)
+                        and owner_input(nid, fe.from_instance, inputs) is not None
+                        for node, _, fe, _ in self._owner_refs):
+                    split[key] = {p: f"{self.idn.elements[p].display_name}__{n}" for p, n in hs}
+            if split:
+                splits[nid] = (split, [p for p, _ in from_preds])
+            return split
 
         def carried(c: dict) -> dict:
             """A column as it ARRIVES at a downstream element.
@@ -2868,8 +2972,12 @@ class Emitter:
                 memo[nid] = own
                 return own
             out, taken = [], set()
-            for p in preds.get(nid, []):
-                for c in effective(p, seen | {nid}):
+            from_preds = [(p, effective(p, seen | {nid})) for p in preds.get(nid, [])]
+            owned = owner_split(nid, from_preds) if pol["qualify_colliding_inputs"] else {}
+            for p, cols in from_preds:
+                for c in cols:
+                    if p in owned.get(c["Name"].lower(), {}):
+                        c = {**c, "Name": owned[c["Name"].lower()][p]}
                     key = c["Name"].lower()
                     if key not in taken:
                         taken.add(key)
@@ -2893,6 +3001,22 @@ class Emitter:
             if not added:
                 continue
             node["element"]["OutputColumns"] = [dict(c) for c in eff]
+            # An opt-in table also adds the propagated columns to an accumulating
+            # element's InputColumns; the renderer builds the source CTE from them, and outputs
+            # never read in would leave the outer select naming columns the CTE lacks.
+            if pol["extend_input_columns"] and (
+                    self.idn.elements[nid].kind_raw in accumulate_kinds):
+                have = {c["Name"].lower() for c in node["element"].get("InputColumns") or []}
+                extra = [dict(c) for c in added if c["Name"].lower() not in have]
+                if extra:
+                    node["element"]["InputColumns"] = list(
+                        node["element"].get("InputColumns") or []) + extra
+                    self.slots.append(Slot(
+                        nid, f"element.InputColumns[+{len(extra)} propagated]", DERIVED,
+                        pol["algorithm_id"],
+                        f"{mode}: {len(extra)} propagated column(s) "
+                        f"({', '.join(c['Name'] for c in extra)}) are also read in as inputs, "
+                        "DERIVED from the graph"))
             # FRAMEWORK CHANGE 64 (c): RENUMBER THE SLOT PATHS THIS INSERTION INVALIDATED.
             #
             # `eff` is prefix + own, with the element's OWN declarations LAST (see the
@@ -2942,11 +3066,120 @@ class Emitter:
                     s.detail += ("; the IR field IS populated, by "
                                  f"{pol['algorithm_id']} -- this obligation stays "
                                  "unmet because the DOCUMENT states no projection here")
+        # I-68: the name each owner-named reference reads, once a join upstream of it was split.
+        for k, (node, _, fe, _) in enumerate(self._owner_refs):
+            for j, (split, inputs) in splits.items():
+                own = split.get(fe.from_field.lower(), {})
+                p = owner_input(j, fe.from_instance, inputs) if j in ancestors(node) else None
+                if p in own:
+                    self._owner_q[k] = own[p]
+                    break
+
+    def qualify_owner_refs(self, nodes: list[dict]) -> None:
+        """I-68: replace each owner-reference marker `resolve` left in an output expression with
+        the owner-qualified column propagate_columns named for it, else with the bare name -- so
+        a table with no split join emits exactly what it did before. An input column fed by the
+        same owner field is renamed to match. No-op unless the table declares
+        `column_propagation.qualify_colliding_inputs`."""
+        if not self._owner_refs:
+            return
+        by_id = {n["id"]: n for n in nodes}
+        names = {k: self._owner_q.get(k, bare)
+                 for k, (_, _, _, bare) in enumerate(self._owner_refs)}
+        marker = re.compile("\x00(\\d+)\x00")
+        for k, (node, col, fe, bare) in enumerate(self._owner_refs):
+            element = by_id[node]["element"]
+            for c in element.get("OutputColumns") or []:
+                expr = c.get("Expression")
+                if expr is not None and "\x00" in expr:
+                    c["Expression"] = marker.sub(lambda m: names[int(m.group(1))], expr)
+                elif expr is None and c["Name"] == col and names[k] != bare:
+                    # A passthrough of the bare name now reads the qualified column.
+                    c["$kind"], c["Expression"] = "ColumnExpression", names[k]
+            if names[k] == bare:
+                continue
+            ins = element.get("InputColumns") or []
+            have = {c["Name"].lower() for c in ins}
+            for c, ife in zip(ins, self._in_edges.get(node, [])):
+                if (ife.from_instance, ife.from_field) == (fe.from_instance, fe.from_field) \
+                        and names[k].lower() not in have:
+                    c["Name"] = names[k]
+                    have.add(names[k].lower())
+
+    def _unmarked(self, text: str) -> str:
+        """`text` with every I-68 owner-reference marker read as its bare name."""
+        if "\x00" not in text:
+            return text
+        return re.sub("\x00(\\d+)\x00", lambda m: self._owner_refs[int(m.group(1))][3], text)
+
+    def rewrite_sequence_references(self, nodes: list[dict]) -> None:
+        """A table-declared sequence reference becomes `<schema>.<sequence>.NEXTVAL`.
+
+        Declared by `expression_syntax.sequence_reference` (`pattern` with named groups `project`
+        and `seq`); a table without it is untouched. The sequence unit has no model, so the schema
+        is that of the node whose column carries the reference (the mapping's target datastore,
+        `SchemaName`; the converted CREATE SEQUENCE lives with the objects it feeds). The
+        database sequence name is the document's `DbSeqName` for the sequence element when the
+        export contains it, else the reference's own name. Unqualified when no schema is known.
+        A sequence is looked up within the project the reference names (`owner_attr` on the sequence,
+        resolved to its code through `project_tag`, or one with no resolvable owner); a reference
+        whose only candidates belong to other known projects is written but not listed in
+        `SequencesUsed`, so the producer routes it to repair.
+        """
+        spec = (self.table.get("expression_syntax") or {}).get("sequence_reference")
+        if not spec:
+            return
+        pat = re.compile(spec["pattern"])
+        owner_attr = spec.get("owner_attr", "IProject")
+        codes = {node.get(owner_attr): node.get(spec.get("project_code_attr", "ProjectCode"), "").lower()
+                 for node in self.idn.root.iter(spec.get("project_tag", "SnpProject"))}
+        # Sequence name -> [(owning project code or None, database name)].
+        candidates: dict[str, list[tuple[str | None, str]]] = {}
+        # Every sequence record, not the elements: same-named sequences of two projects share a key.
+        for node in self.idn.root.iter(spec.get("sequence_tag", "SnpSequence")):
+            db, name = node.get(spec.get("db_name_attr", "DbSeqName")), node.get(spec.get("name_attr", "SeqName"))
+            if db and name:
+                candidates.setdefault(name.lower(), []).append((codes.get(node.get(owner_attr)), db))
+
+        def resolve(project: str, seq: str) -> tuple[str, bool]:
+            """(database sequence name, whether it is settled) for `project`.`seq`."""
+            found = candidates.get(seq.lower(), [])
+            for scope in ([db for code, db in found if code == project.lower()],
+                          [db for code, db in found if code is None]):
+                if scope:
+                    return (scope[0], True) if len(set(scope)) == 1 else (seq, False)
+            if project.lower() in codes.values() or not found:
+                return seq, True  # not in this export: the reference's own name, as before
+            return seq, False  # only another known project's sequence: never a fallback
+        for node in nodes:
+            element = node["element"]
+            schema = element.get("SchemaName")
+            used = set()
+
+            def qualify(m, schema=schema, used=used):
+                seq, settled = resolve(m.group("project"), m.group("seq"))
+                ref = (f"{schema}." if schema else "") + seq
+                if settled:
+                    used.add(ref)
+                return ref + ".NEXTVAL"
+
+            for col in element.get("OutputColumns") or []:
+                expr = col.get("Expression")
+                if not expr:
+                    continue
+
+                col["Expression"] = _sub_outside_quoted(pat, qualify, expr)
+            # The producer accepts a qualified `<schema>.<seq>.NEXTVAL` only as written here; any other
+            # qualified name is an unresolved reference and goes to repair.
+            if used:
+                element["SequencesUsed"] = sorted(used)
 
     def emit(self) -> dict:
         nodes = [self.emit_node(n, el) for n, el in self.idn.elements.items()]
         self._assert_model_names_injective(nodes)
         self.propagate_columns(nodes)
+        self.qualify_owner_refs(nodes)
+        self.rewrite_sequence_references(nodes)
         edges = []
         mech = self.table["edge_policy"]["element_edges_from"]
         derivation = ("EXPLICIT_EDGE_ELEMENT" if mech == "EXPLICIT_EDGE_ELEMENTS"
@@ -2989,6 +3222,23 @@ class Emitter:
         # C# hydrator reads `nodes` and `edges` by name and ignores unknown root keys, which is why
         # this addition does not change a single hydrated graph.
         ir = {"platform": self.table["platform"], "nodes": nodes, "edges": edges}
+        # Opt-in table flags read downstream; written only when set, so other IRs are unchanged.
+        for flag in ("null_projection_is_degraded", "source_reads_table_columns", "sink_writes_from_producer",
+                     "unmapped_target_columns_are_null"):
+            if self.table.get(flag) is True:
+                ir[flag] = True
+        # The functions the producer may keep as written in a target expression; written only when
+        # the table lists some, so every IR is unchanged while the lists are empty.
+        if known := self.table.get("dialect", {}).get("known_functions_identical"):
+            ir["known_functions_identical"] = sorted(known)
+        # How each integration KM writes, for the producer's grouping of writers of one table;
+        # written only when the table lists some.
+        if strategies := {k: v for k, v in (self.table.get("ikm_write_strategies") or {}).items()
+                          if not k.startswith("_")}:
+            ir["ikm_write_strategies"] = strategies
+        # Oracle's `||` NULL rule, for the producer's concatenation rewrite; written only when set.
+        if self.table.get("dialect", {}).get("concat_null_as_empty") is True:
+            ir["concat_null_as_empty"] = True
         # The unit's run-time values, beside the graph like `platform`; each block is written only
         # when non-empty, so the IR of a document that references none is unchanged.
         resolved = self.idn.unit_variables()
@@ -3175,6 +3425,14 @@ class Emitter:
                 if value != raw:
                     where += f"  [transform NORMALIZE_EXPRESSION_SYNTAX from {raw!r}]"
                     self.transformed_reads.append((ir_field, raw, value))
+            elif xf == "QUALIFIER_VIA_SCHEMA_MAP":
+                # The stated qualifier is a logical name; only the user-supplied schema map turns
+                # it into a destination. No map entry, no field -- the rule above still holds.
+                qualifier = value.rpartition(".")[0].strip("[]`\"")
+                if qualifier not in self.schema_map:
+                    continue
+                value = self.schema_map[qualifier]
+                where += f"  [transform QUALIFIER_VIA_SCHEMA_MAP from {qualifier!r}]"
             elif xf is not None:
                 raise ValueError(f"element_fields transform '{xf}' is not implemented")
             payload[ir_field] = value
@@ -3444,8 +3702,15 @@ class Emitter:
                     self.pol.get("ref_field_passthrough_rule") == "REF_FIELD_IS_UPSTREAM_NAME":
                 text, residue, rules = p.ref_field, [], ["ref_field_passthrough"]
             else:
+                self._cur_out = (name, p.name)
                 text, residue, rules = self.resolve(el, p, rename, by_lower, connected_in)
-            passthrough = text == p.name
+                self._cur_out = None
+            # A kind read for its stored columns ignores expressions left on its ports (ODI: a
+            # target datastore read as a source keeps a SYSDATE mapping ODI never evaluates on
+            # read); keeping one made the producer emit `null AS <column>`.
+            if ir_kind in (self.pol.get("expressions_ignored_for_ir_kinds") or ()):
+                text, residue, rules = p.name, [], []
+            passthrough = self._unmarked(text) == p.name
             expr = None if passthrough else text
             outputs.append(self.column_json(p, p.name, expr))
             if expr is None:

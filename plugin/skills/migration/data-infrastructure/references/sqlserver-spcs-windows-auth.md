@@ -45,12 +45,13 @@ scai connection add-sql-server \
   --auth windows \
   --server-url <SQL_SERVER_FQDN> \
   --port <PORT> \
-  --database <DATABASE>
+  --database <DATABASE> \
+  --kerberos-principal <CLIENT_PRINCIPAL>
 ```
 
-`scai connection add-sql-server` does not prompt for the principal. `scai data worker setup` rejects a Windows connection without it.
+`scai data worker setup` rejects a Windows connection without the principal. scai refuses a principal that is not `user@REALM`, and warns when the realm is not upper case. Interactive `scai connection add-sql-server` asks for it too, after the timeout.
 
-Run `scai connection list -l sqlserver --json`. The `configPath` in that result is the profile file. On the `[connections.<SOURCE_CONNECTION_NAME>]` table, set:
+Write it into the profile file instead when the connection already exists, or when scai rejects `--kerberos-principal` as unknown (an older scai). Run `scai connection list -l sqlserver --json`. The `configPath` in that result is the profile file. On the `[connections.<SOURCE_CONNECTION_NAME>]` table, set:
 
 ```toml
 kerberos_principal = "<CLIENT_PRINCIPAL>"

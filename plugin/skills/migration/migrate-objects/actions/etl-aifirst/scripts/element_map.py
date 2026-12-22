@@ -177,7 +177,7 @@ def build(table: dict, document: str, package_dir: str) -> dict:
 
 def cur_extension(map_path: str, package_root: str) -> dict:
     """The unit's `extensions.aiFirst` value: where the map is, and per model its tier, source element
-    and lines, with the model's project-relative path. Read by validateEtlRepair."""
+    and lines, with the model's project-relative path. Read by the ETL fixCode repair."""
     data = json.loads(Path(map_path).read_text(encoding="utf-8"))
     models = {}
     for m in data.get("models", []) or []:

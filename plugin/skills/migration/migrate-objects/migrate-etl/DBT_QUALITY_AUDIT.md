@@ -1,67 +1,47 @@
 # Audit dbt quality (`auditDbtQuality`)
 
 One dbt-quality run over every dbt project of the migration and its converted table DDL, before
-deploy. `next_task` offers it once every in-scope ETL unit with a dbt part has reached it; until
-then it is blocked on the units still converting or stabilizing.
+deploy. `next_task` offers it once every in-scope ETL unit with a dbt part has reached it.
 
-## Run it
+## Workflow
 
-Call the tool once with the batch args `next_task` gave:
+1. Call the tool once with the batch args `next_task` gave:
 
-```
-dbt_quality_audit(where="id IN (...)")
-```
+   ```
+   dbt_quality_audit(where="id IN (...)")
+   ```
 
-Pass nothing else. The tool reads its inputs from the project: every registry dbt target, the
-table DDL the registry lists, the `snow:` map of `.scai/bindings/database-bindings.yaml` and
-`.dbt-quality.yml`. It then:
+   It reads its inputs from the project (registry dbt targets, table DDL, `snow:` bindings,
+   `.dbt-quality.yml`), audits all projects together, checks model columns against the DDL (or the
+   table a post-hook `INSERT ... SELECT ... FROM {{ this }}` loads), writes `{# SSC-...DBT... #}`
+   markers above warnings, errors and deploy-blocking findings, writes the HTML and findings JSON to
+   `reports/`, and stamps each unit. Do not stamp `auditDbtQuality` yourself. A walker runs the
+   step's `run` (`walk_run op=dbt_quality_audit`) instead; it audits and stamps its one unit.
+   Its one other input is `include_models` (default `false`): `true` embeds each model's source
+   text in the HTML report, for its Source view, so sharing the report shares that source. Pass it
+   only when the user approves source inclusion.
+2. Read level 0 (`totals`, `rules`, `effort`). Go deeper only through
+   [findings levels](../../dbt-quality/references/findings-levels.md). An unchanged estate returns
+   `cached: true`.
+3. Route on the unit verdict:
 
-1. audits all projects together, so the cross-project rules see the whole estate,
-2. reports column findings where model output columns differ from the DDL type and collation. A
-   model is checked against the table named by the model or its alias, or the table its post-hook
-   `INSERT ... SELECT ... FROM {{ this }}` loads (SnowConvert's SSIS `ole_dst_*` views),
-3. writes a Jinja marker (`{# SSC-...DBT... - ... #}`) above each warning, error and deploy-blocking finding
-   in the models, keeping markers out of warehouse SQL; the next run removes the markers of fixed
-   findings,
-4. writes `.scai/dbt-quality/dbt-audit-suggestions.json`, `dbt-audit-report.html`,
-   `findings.jsonl` (one finding per line, with its `project` and `scope`: `unit` or `estate`) and
-   `changes.diff` (every marker it wrote). The last audit before it stays as `previous-audit.json`
-   and `previous-findings.jsonl`,
-5. stamps each unit in `where`. Do not stamp `auditDbtQuality` yourself.
+   | Unit verdict | Next |
+   | --- | --- |
+   | `completed` | Empty `repairable`: go to `deploy`. Otherwise run the reviewed flow in [repair/SKILL.md](../../dbt-quality/repair/SKILL.md) for each issue, then call `dbt_quality_audit` again with the same `where`. Only that second passing audit unlocks deploy. |
+   | `failed`, error `dbtQuality` | The fix loop: error findings, or column-contract findings (`SSC-EWI-DBTCOL0002`–`0006`) on `table`/`incremental` models or a post-hook-loaded table, would break deploy or a full refresh. |
+   | `failed`, error `dbtQualityInputs` | **⚠️ STOP** and tell the user: a dbt project the registry names does not exist, so no model fix helps. |
 
-A walker runs the step's `run` (`walk_run op=dbt_quality_audit`) in place of the tool: it audits
-and stamps its one unit the same way.
+4. Tell the user every line of `gaps`, the `estateAdvisory` count (cross-project findings with no
+   `project_path`; they do not block deploy), and `delta` after a second audit (`null` on a first).
 
-An unchanged estate is not audited again (`cached: true`). A change to a model, the DDL, the bindings or `.dbt-quality.yml`, or a registry edit that moves a dbt target to another unit or adds or drops one, runs a new audit.
+`SSC-EWI-DBTINC0010` (a hook writes another table) is critical: its readers in `context.readers`
+do not depend on the writer. Fix it before projects are consolidated.
 
-## Read the answer
+## Stopping Points
 
-| Unit verdict                       | Next                                                                                                                                                                                                                                                                                       |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `completed`                       | If `repairable` is empty, go to `deploy`. Otherwise use the reviewed repair flow below, audit again, then deploy only after the second passing audit. |
-| `failed`, error `dbtQuality`       | The fix loop. Error-level findings in the unit's dbt projects, or column-contract findings (`SSC-EWI-DBTCOL0002`–`0006`) on its `table` and `incremental` models or on a table a post-hook loads, would break the deploy or a full refresh.                                                |
-| `failed`, error `dbtQualityInputs` | Stop and tell the user. A dbt project the registry names for this unit does not exist, so no model fix helps.                                                                                                                                                                              |
+- ✋ Each repair diff, as in [repair/SKILL.md](../../dbt-quality/repair/SKILL.md)
+- ✋ `dbtQualityInputs` failure
 
-Tell the user:
+## Output
 
-- every line of `gaps` (a project, table, binding or post-hook the run could not use),
-- the `estateAdvisory` count: cross-project findings, such as projects that should be
-  consolidated, which do not block deploy. They are the `estate` rows of `findings.jsonl`,
-- `delta` after a second audit: the findings resolved and added, and the change in each level
-  count. It is `null` on a first audit.
-
-## Repair before deploy
-
-For each issue in a completed unit's nonempty `repairable`, call `dbt_quality_repair` with no issue
-to list counts, then preview that issue with `apply: false`. Show the summary, skips, warnings and
-`changes.diff`; stop for the user's approval. Apply only with that preview's `plan_id` and unchanged
-`project`, `select`, `options`, `allow_dirty` and `verify`. A changed input requires a fresh preview
-and approval. Never install dbt, weaken the default parse gate, commit or discard files automatically.
-
-After the approved repairs, call `dbt_quality_audit` again with the same batch `where`; show its
-`delta`. Failed gates retain staged edits and rollback evidence and stop deploy. The second passing
-audit, not the original completed verdict, is the deploy prerequisite.
-
-`SSC-EWI-DBTINC0010` (a hook writes another table) is a critical warning. Its readers, in
-`context.readers`, have no dependency on the writing model. Fix it before projects are
-consolidated, as the finding's remediation says.
+The unit verdicts, gaps, `estateAdvisory`, and the post-repair `delta`.

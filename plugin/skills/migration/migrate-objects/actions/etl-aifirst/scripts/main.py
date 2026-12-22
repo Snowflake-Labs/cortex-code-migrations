@@ -7,11 +7,13 @@ FRAMEWORK CHANGE 27: the table path was a module constant
 """
 
 import json
+import os
 import sys
 
 import fit
 from emit import Emitter
 from identify import Identification, load_table
+from target_table_columns import annotate
 
 
 def main(table_path: str, doc_path: str, out_path: str) -> None:
@@ -157,6 +159,10 @@ def main(table_path: str, doc_path: str, out_path: str) -> None:
 
     em = Emitter(idn)
     ir = em.emit()
+    # Target table columns the mapping omits, from the project's DDL (the mapping omits the attribute). Only for a
+    # table that sets `unmapped_target_columns_are_null`, and only when the driver was given a project.
+    for note in annotate(ir, os.environ.get("AIFIRST_TESTBED_PROJECT")):
+        print(f"target table columns: {note}")
 
     print()
     print("=" * 78)

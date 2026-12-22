@@ -165,7 +165,7 @@ WHERE NOT (
 ## Mismatch Classification
 
 Every mismatch gets a repair-loop class (`workflows/validation-pipeline.md`): `OWN_DEFECT`,
-`TEST_DATA_GAP`, `BASELINE_CORRECTED` or `SOURCE_DEFECT_PRESERVED`. Decide by re-reading the SAS
+`TEST_DATA_GAP`, `BASELINE_CORRECTED`, `SOURCE_DEFECT_PRESERVED`, `ORDER_TIE` or `NONREPRODUCIBLE`. Decide by re-reading the SAS
 lines in the block's `-- SAS:` anchor, not by which side "looks right". The patterns below point
 to the usual `OWN_DEFECT` cause:
 
@@ -180,6 +180,7 @@ to the usual `OWN_DEFECT` cause:
 | Date off by 1 | INTNX alignment parameter (B vs E vs S) |
 | All values shifted by N rows | Window function ROWS vs RANGE, or missing ORDER BY |
 | Duplicate rows in actual | Missing DISTINCT or QUALIFY (SAS NODUPKEY equivalent) |
+| Same key, other columns differ (TIED_DIFF > 0) | `ORDER_TIE`: a different tied row won -- ORDER BY lacks `_SRC_ROW` |
 | Column missing | PDV variable not carried forward (check KEEP/DROP/RENAME) |
 | Rows with a missing join key dropped/unmatched | SAS joins missing to missing; SQL `=` does not -- use `IS NOT DISTINCT FROM` |
 

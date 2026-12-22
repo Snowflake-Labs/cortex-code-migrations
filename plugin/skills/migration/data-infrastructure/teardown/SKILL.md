@@ -107,6 +107,10 @@ The response reports `execution` (`local` | `cloud`) and the `orchestrator` / `w
 (`stopped_local` | `suspended_spcs` | `dropped` | `stop_failed`). Relay it to the user. On SPCS the
 compute pool auto-suspends shortly after the service stops — no pool call needed.
 
+`down` stops nothing outside the metadata database in effect. When the payload lists `stranded_orchestrators`,
+tell the user those still run and use credits, as the parent skill describes, and suspend one only once they agree;
+`stranded_orchestrators_unchecked` names databases where one may still run.
+
 If the payload reports a `partial` status with `spcs_errors`, read the error to decide what it means:
 - An **insufficient-privileges** failure on the `ALTER SERVICE … SUSPEND` the tool runs through scai —
   grant the privileges below and re-run `data_infrastructure(mode="down")`.

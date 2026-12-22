@@ -67,7 +67,7 @@ scai connection add-sql-server \
 
 ### Snowpark Container Services
 
-A worker on SPCS cannot use the process Windows login. When Windows authentication is required there, follow [`../../../data-infrastructure/references/sqlserver-spcs-windows-auth.md`](../../../data-infrastructure/references/sqlserver-spcs-windows-auth.md). `scai connection add-sql-server` does not prompt for `kerberos_principal`; that file's **Save the source connection** section sets it. Setup rejects the connection without it.
+A worker on SPCS cannot use the process Windows login. When Windows authentication is required there, follow [`../../../data-infrastructure/references/sqlserver-spcs-windows-auth.md`](../../../data-infrastructure/references/sqlserver-spcs-windows-auth.md). Pass the worker's client principal with `--kerberos-principal <client@REALM>`; interactive mode asks for it after the timeout. That file's **Save the source connection** section covers it, including older scai builds without the flag. Setup rejects the connection without it.
 
 ## SSL/TLS Configuration
 
@@ -143,6 +143,18 @@ scai connection add-sql-server \
   --auth standard \
   --user myuser
 ```
+
+## Minimum Grants for Code Extraction
+
+`scai code extract` only reads catalog views. It lists objects from `sys.databases` and each database's `INFORMATION_SCHEMA` / `sys.*` views, then builds each DDL from `sys.*` catalog views and reads module bodies from `sys.sql_modules` and `OBJECT_DEFINITION`. It connects to each database it extracts. SQL Server shows a login only the objects it owns or has a permission on, and returns a NULL body without `VIEW DEFINITION`. So in each database to extract:
+
+```sql
+USE <DB>;
+CREATE USER <USER> FOR LOGIN <LOGIN>;   -- if the login has no user here yet
+GRANT VIEW DEFINITION TO <USER>;        -- database-wide: every schema, object and body
+```
+
+`GRANT VIEW DEFINITION ON SCHEMA::<SCHEMA> TO <USER>` limits it to one schema. Listing the databases also needs `VIEW ANY DATABASE`, which `public` holds by default. Extraction needs no `SELECT` on table data and no `EXECUTE`. Testing and data migration need more: see [testing-framework-perms.md](../../../migrate-objects/references/testing-framework-perms.md).
 
 ## Troubleshooting
 

@@ -302,6 +302,10 @@ transition_status(status="override_accept_case", task="runTests",
                   where="id = '<objectId>'")
 ```
 
+  - When the project sets `accept_runtests_by_verifier: true`, `finish` closes the object on
+    those verifier-accepted cases without a person, and records it as closed by verifier policy,
+    not passed. Without the key, an `accepted` run still needs a person's Accept as is. Do not
+    set the key yourself.
   - `task` must be `runTests`. `params_hash`, `asks`, `choice`, and
     `reason` are required. The status source joins
     `(code_unit_id, params_hash, target)`.

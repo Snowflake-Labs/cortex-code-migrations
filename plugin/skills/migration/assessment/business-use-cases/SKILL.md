@@ -1,394 +1,258 @@
 ---
 name: business-use-cases
-description: Finds the business use cases in a converted workload with the `scai assessment waves` tools. Use during an assessment, or when someone asks for a use case around an application, a process, a report or an object. Size-based waves still assign every object's wave number and rank.
+description: Finds the business use cases in a converted workload the way a migration engineer would, from the Code Unit Registry (CUR) through `scai assessment use-cases` and `scai assessment api`. Use during an assessment, or when someone asks which use cases a workload holds, to find one around a report, a process, a table or a description they give, or to explain a use case it found ("tell me more about the business use case X", what it still needs, what an object in it does).
 parent_skill: assessment
 license: Proprietary. See License-Skills for complete terms
 ---
 
 # Business Use Cases
 
-A business use case is an outcome the workload delivers — a report people read,
-a mart a team queries, a feed another system receives — together with every
-object that produces it. The catalog is unordered. Size-based `scai assessment
-waves` still assigns every deployable object a `planning.wave` and
-`planning.waveRank` in category packs of about 100–200 objects. Selecting a
-use case to rewrite those registry fields is a later change.
+Customers hand over code and rarely know what is in it: which use cases it holds, which systems it
+touches, what is missing. This skill finds out. It scans what the project holds, reads the CUR, lists the
+potential use cases, reviews the best of them like a migration engineer, and presents five of them as ideas to
+start from, with the rest of the list and everything the CUR got wrong. The user can then ask for more or
+for one around something they name.
 
-A use case rests on a **process** (an ETL workflow, a script, a procedure, a
-macro or a BTEQ job that loads or computes data) and what it feeds, or on a **consumer** (a
-report that reads the data). A pile of tables and the views that pass or join
-them is data to migrate, not a use case, when no code in the project loads
-them and no report reads them. SCAI calls that **data only**, and the plan
-reports it as a finding rather than naming it as an outcome. A joining view is
-only a landing object when a process writes at least one table it reads.
+## What a use case is
 
-A **macro** is a stored program in the database: parameterized SQL that loads,
-updates or computes. A **BTEQ** file (`.bteq`, `.btq`) is a batch job that logs
-on and runs SQL, often the nightly load and the caller of those macros. Both
-are processes. Read them the way you read a workflow, and say what they do.
-The Planning table adds a **Macros / BTEQ** column only when a use case
-contains either, so a reader can see that logic and not only the tables, views
-and ETL packages. They stay inside the SQL and ETL counts as well.
+**A use case is a set of related objects, interconnected, that does one job**: it feeds a report, builds a
+mart, produces an export, runs a batch update. The objects are tables, views, files, procedures, macros,
+scripts, ETL workflows and mappings, BI reports. The edges between them are what make them one use case.
 
-SCAI does the graph work deterministically. This skill does the part a graph
-cannot: judging which candidates are real business outcomes, naming them, and
-explaining them in process language.
+Every term below is used in exactly this sense.
 
-**Work the way a person would, from where the data lands.** Read the context
-the customer gave. See where the data goes in the lineage. Find the places it
-lands: tables, views, files and feeds nothing in the code reads after them.
-Each one is the root of its own **flow**: what it reads, who writes that, and
-what they read, back to the sources, and never what reads it. That flow is the
-minimal set of objects the landing object needs to work. Read the landing
-objects' sources and comments, then group the landing objects that serve one
-outcome into a use case. A use case is the union of its landing objects' flows.
+| Term | Meaning |
+|---|---|
+| **Process** | Code that runs: a procedure, macro, script (BTEQ, shell), ETL workflow or mapping, package. It reads, writes, calls. A process is never the end of a use case, however little it feeds |
+| **Data object** | A table, view or file, present or missing |
+| **Ending** | A data object that nothing reads and nothing calls, that something feeds. The result lands there. One use case usually has several, which share most of what is behind them |
+| **Candidate** | A lead: a potential use case discovery found, a group of endings, a report, or a batch update. It has no name. You may adopt it, reshape it with a definition of your own (see Method, step 4), or pass it by |
+| **Hub** | A unit that feeds many endings (a control table, a calendar, a shared lookup, or a job that writes dozens of tables). Grouping sets it aside so one shared unit does not merge unrelated endings. It is still required, and listed. The cutoff is a default lens, not a verdict: a hub can be the use case itself (a driver package), so read `hubs` in `candidates.json` and define the use case yourself when it is |
+| **Missing** | The project references it but does not hold it. A missing input (source data from outside) is fine: the user must add or mock it. A missing object the project's own code should have produced is a hole, and the candidate is not deliverable until it is found |
+| **Ambiguous reference** | A missing object whose name a present object might match. In ETL the database and schema live in the platform's connection configuration, not in the package, so the code cannot resolve them. See `references/method.md` |
+| **Flat file** | A file an ETL job reads or writes (an SSIS Flat File source or destination, an Informatica flat-file definition). Not a CUR object, so never a member. The user has to define how Snowflake handles it. You give the context |
 
-```
-parent                             → anchors.json (scai assessment waves anchors)
-lineage search (this skill)        → catalog-draft.json (+ graph-enrichment.json), use-case-context.json
-other-objects search               → other-objects-draft.json (use cases from AI analysis)
-catalog_draft.py merge             → catalog-draft.json with both, nothing held twice
-scai assessment waves catalog      → use-case-catalog.json + business-use-cases.json (from catalog-draft.json)
-scai assessment waves use-cases    → use-cases.json        (validated, rated)
-scai assessment waves plan         → wave-plan.json (does not rewrite planning.wave)
-```
+A pile of tables and the views over them that no code loads and no report reads is **data to migrate, not a
+use case**. Say so; do not name it as an outcome.
 
-In assessment mode the parent runs `scai assessment waves anchors`, then two
-agents work side by side: the **lineage search** (this file) works from where
-data lands and the evidence of an outcome, and the **other-objects search**
-([references/other-objects.md](references/other-objects.md)) reads the code
-of what no exit or report backs and proposes the outcomes it can deduce, each
-marked `aiAnalysis` with the evidence that would confirm it
-(`missingEvidence`). The parent merges the two drafts, keeping every landing
-object with the lineage use case that holds it, then builds, checks, rates and
-plans once.
+**What kind of use case it is depends on the project.** A report that reads a mart is a business use case. A
+job that masks, purges or rolls a load is a batch job. A load with its marts, an export, a feed are others.
+A project with SQL and no BI has jobs and marts, not reports. Name each for what it does, not for a kind the
+project does not have.
 
-Every artifact lives in `<project_dir>/artifacts/assessment/waves/` under a
-stable name that each run overwrites.
+**A good candidate is deliverable.** A user must be able to take all of its objects, migrate them to
+Snowflake and run the job there. Judge that from the picture the CUR gives you, within the scope the user
+handed over (`workload`: SQL, ETL, BI, whatever it holds). `references/method.md` has the test. A candidate
+that is not deliverable is not named.
 
-**How a wave grows.** A use case's wave pulls in what its landing objects
-need upstream, never what depends on them. A table ten or more jobs write (run
-parameters, registries, control and log tables) stays in every flow that reads
-it, but its writers do not join through it: they belong to the flows they land
-in. Every **root** — an object nothing else uses, whether a flow end or an
-isolated object — reaches a wave only when a use case lists it. Whatever no use
-case reaches lands in the closing pending waves; the catalog reports them as
-the estate it did not place.
+## Who does what
+
+Discovery counts and groups. You judge. This split is the design:
+
+| Discovery (`scai assessment use-cases`) | You |
+|---|---|
+| Reads the whole CUR once, from the registry | Read what discovery cannot: names, source, comments, ETL elements |
+| Finds endings, groups them by shared upstream, finds reports and batch updates: leads, not a menu | Decide whether a candidate is a real use case, or a staging copy, scratch, a test, or define a better one yourself: where it starts and where it stops |
+| Computes the members, stages and gaps of whatever you define (`build`), the same way every time | Never list members: you give seeds and boundaries, `scai` computes what is inside |
+| Counts, lists schemas, tokens, ETL facts, flags | Name it, say what it does in plain words, how sure you are, what is missing |
+| Never names or judges | Resolve or ask about ambiguous references, explain CUR problems to the user |
+
+Three files, three owners. `candidates.json` is discovery's, overwritten each run; never edit it.
+`review.json` is yours; discovery never touches it. `built.json` is what `scai assessment use-cases build`
+computes from the definitions in your review; never edit it. None of them changes the registry. You never
+write back to the CUR.
+
+All files live in `<project_dir>/artifacts/assessment/use-cases/`.
 
 ## Hard rules
 
-1. **Never invent a code unit id.** Copy every id and group key from
-   `anchors.json` or a `waves query` result. `waves use-cases` rejects unknown
-   ids (`ASM0050`).
-2. **Never list members.** You choose which landing objects (anchors) or
-   anchor groups form an outcome; `waves catalog` gathers their flows from the
-   registry. A draft that lists objects other than anchors is wrong.
-3. **Never decide by a name list.** Do not drop a group because its schema,
-   folder or object names look like a sandbox, a log or an audit table. Read
-   the group's headers and source; mark it technical only with a reason the
-   source shows. Do not group by folder or schema either: a landing object
-   belongs with the outcome its flow and source serve, wherever its file sits.
-4. **Never edit the registry, `anchors.json`, `use-case-catalog.json`,
-   `business-use-cases.json`, `use-cases.json` or `wave-plan.json`.** Only the
-   CLI writes them. You author `catalog-draft.json`, `use-case-context.json`
-   and, when needed, `graph-enrichment.json`.
-5. **Never ask for a wave size, a prioritization pattern or an ordering.**
-   Size-based `scai assessment waves` assigns the registry waves.
-6. Run every command from `project_dir`. Read results with `--json`.
-7. Write narrative in business language. Say "not stated" rather than guess
-   an audience or a purpose the evidence does not show.
-8. **Context never changes the grade.** A schedule or a usage summary supports
-   a use case and is recorded in `use-case-context.json`; `waves catalog` alone
-   decides `evidenced` or `proposal`. It also never creates a use case without
-   an anchor group or anchor from `anchors.json`.
-9. **Never copy a command, a password, a connection string or a host name** from
-   a context file into any artifact, narrative or return. Names of jobs and
-   objects, and counts, are fine.
+1. **Never invent a unit id.** Copy every id from `candidates.json` or an API result, in a review and in a
+   definition. `check` and `build` reject ids they do not know. **Never list the members of a use case you
+   define**: give its seeds and where it stops, and let `build` compute the rest.
+2. **Never name by guessing.** A name needs evidence you read: a source file, a header comment, an ETL
+   mapping, the objects it writes. If you cannot state what a candidate does, say "not stated" and list it.
+3. **Never decide by a list of names.** A schema called `STG` or a table called `TMP_X` is a reason to look,
+   not a verdict. Reject a candidate only with a reason the source or the graph shows.
+4. **Resolve an ambiguous reference only with evidence**, and write the evidence. Without it, mark `askUser`.
+5. **Never edit the registry or `candidates.json`.**
+6. Run every command from `project_dir`. Read `ok` before using any API result.
+7. Write for a reader who does not know the code. No hash ids, no `g-...`, no tool names in a narrative.
+8. **Never copy a command, password, connection string or host name** from a context file into any output.
+9. In assessment mode you are a non-interactive sub-agent: do not ask questions. Mark what you could not
+   settle `askUser` or `openQuestions` and return JSON only.
+10. **Never ask for a wave size, a prioritization pattern or an ordering.** The use cases are not ranked.
+11. **In the run, name at most five use cases.** They are ideas to start from, not the whole inventory. Every
+    other candidate you read that could be one stays `listed`, and the user can ask to explore more. **Count only
+    the use cases you name:** stop as soon as you have named five. A candidate you reject, or cannot make
+    deliverable, does not count: take the next best and try again, until five are named or no candidate worth
+    reading is left. Never read a candidate only to list it: an unread candidate is not in `review.json`, and
+    `candidates.json` says how many exist.
+    The cap is for the run only: a use case the user asks for later is added (see On-demand), never by
+    demoting one of the five.
 
 ## Modes
 
 | Mode | When | Ends with |
 |---|---|---|
-| **Assessment** | Dispatched by `../SKILL.md` after the analysis fan-out, as the lineage search beside the other-objects search, once the parent has run `scai assessment waves anchors` | Rated, checked catalog of the lineage draft; JSON return. The parent merges, rates and plans |
-| **On-demand** | Someone asks for a wave or use case around an app, process, report or object | Plan with the new use case first; dashboard path |
+| **Assessment** | Dispatched by `../SKILL.md` after the other analyses, once the parent has run `scai assessment waves` | `review.json` checked, JSON return with the use cases named |
+| **On-demand** | Someone asks for the use cases of a workload, or for one around something | The same method, aimed at what they gave (see below), presented in chat |
+| **Explain** | Someone asks about a use case already found: "tell me more about the business use case X", or any question about it | An answer in chat from the files already written; no new discovery run (see below) |
 
-Sub-agent mode is non-interactive: do not ask questions, and return JSON only.
+## Method
 
-## What a finished catalog looks like
+Read [references/method.md](references/method.md) before the first run. In short:
 
-Every landing object with a flow worth naming is in a use case, and every
-anchor group is either part of a use case, marked technical with a
-reason, or left unplaced on purpose because nothing in its source or headers
-says what it serves. `catalog_draft.py unplaced` lists what you have not
-placed, biggest first; work down it until what remains is small groups you
-cannot explain. **Proposals are expected** when the drop has no exits,
-reports, schedules or logs for an outcome: name it, write it, and let its
-open questions ask the customer to confirm it. Never invent evidence to turn a
-proposal into an evidenced use case; `waves catalog` decides the grade.
-
-## Assessment mode
-
-### 1. Configure and find where data lands
-
-Call `configure(project_dir=...)`. If the tool cannot be loaded or the call
-fails, stop and return `error` saying so: do not continue without it. The
-parent already ran `scai assessment waves anchors`; read
-`artifacts/assessment/waves/anchors.json` and do not run it again, because the
-other-objects search reads the same file while you work. Run it only when the
-file is missing (on-demand mode, or an older run).
-
-The anchors are the **landing objects**: reports, jobs whose source exports,
-mails or writes a file or another database, tables written and never read
-(or read only through views nothing reads, the `publishedView` hint), and
-objects nothing uses that read something. Each carries `flowSize`, the
-deployable objects of its own flow. The summary says how many were kept, in how
-many groups, and what was skipped (pass-through views, sinks no process
-feeds, jobs with no exit, sinks on missing objects, assessed copies). Jobs with
-no exit are not lost: they are in the flows of the tables they load.
-
-### 2. Review the context
-
-The dispatch may carry `context`: a scheduler export (`scheduler`, Informatica),
-SQL Server Agent jobs (`agent_jobs`, SSIS) and an object usage summary
-(`usage`), each with a `mode` and absolute `paths`. They are optional, and the
-catalog is complete without them. Read
-[references/context-review.md](references/context-review.md) and follow it:
-read each provided file in place, match what it runs or reads to the registry
-with `waves query find`, and let it confirm, merge and question the use cases you
-write in step 5. A report or a dashboard is the strongest landing object there
-is: when a BI layer was provided, start from what it reads. When the dispatch
-carries no `context`, still write `use-case-context.json` so the report says
-what was not provided.
-
-Write `artifacts/assessment/waves/use-case-context.json` per
-[references/contract.md](references/contract.md), listing every input that applies as
-`reviewed`, `unusable` or `notProvided`. Write it after step 6, once
-`use-case-catalog.json` gives you the use case ids it names.
-
-### 3. See where the data goes
+**0. Scan and run.** Run discovery. It writes `candidates.json`, whose `workload` block is the quick scan.
 
 ```bash
-uv run --project "<assessment_skill_dir>" python \
-  "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" lineage
+scai assessment use-cases discover
 ```
 
-It summarizes `artifacts/assessment/data-lineage.json`, which the Data Lineage
-step wrote: the source systems, the pipelines (Informatica folders and
-workflows, scripts, packages) and the systems they write, the busiest
-source-to-target flows, and the inputs the lineage asks for (`missingInputs`).
-When the file is missing, run `scai assessment data-lineage` and retry. Use it
-as the map of the estate: which subject areas move data from where to where,
-before you name any object.
+It reads the CUR in full, under a minute on a 97,000-unit project, and prints the file it wrote and how many
+candidates of each type. If it fails with an `ASM` code, return `error` with the code and suggestion; do not
+continue by hand.
 
-### 4. Read the landing objects
+**1. Know what you are dealing with.** Read the `workload` block: dialect, source folders and extensions,
+databases and schemas, how many units of each kind, how many missing, whether it holds ETL and BI. The
+config flags (`has_etl_code` and so on) are hints; `found` shows what the CUR really holds. When they
+disagree, believe the CUR and say so. Look at database and schema names for subject areas.
+
+**2. Understand the CUR's problems before trusting it.** Read the `health` block: anomalies and ambiguous
+references. Translate each into what it means to this user (`references/method.md`). Do not list raw ids.
+
+**3. List the candidates.** Never read `candidates.json` whole; it can be tens of megabytes. Use
+`scai assessment use-cases list` for sorted, filtered summaries (`--type`, `--sort`, `--schema`, `--token`,
+`--flag`, `--min-endings`, `--unreviewed`, `--limit`) and `list --id <id>` for one candidate in full. Group the
+list by subject area (schemas, name tokens) before choosing what to review.
+
+**4. Review like a migration engineer.** Candidates are leads: start where they point, then decide what the
+use case really is. Adopt a candidate when its edges are right. When it is cut in the wrong place, bundles two
+jobs, or only holds part of one, or when you read a job no candidate shows, define the use case yourself
+(`preview`, then a `definition` in `review.json`; `references/method.md`, "Define the use case yourself").
+Sample the estate; do not just take the biggest. Stop as soon as you have named five; a candidate you
+reject or cannot make deliverable is replaced by the next one, it does not use up one of the five: up to 2 big ones if they exist (`--min-members 500`), at least 2 medium ones (`--min-endings 5
+--min-members 50 --max-members 500`), and the rest by evidence, spread over schemas. Read what they do: the source
+of their processes (`scai assessment api source`), the ETL elements, the names of what they write. Decide
+`useCase`, `rejected` or `listed`; stop reading once you have named five (fewer when the workload has fewer, or none is left worth reading), even when
+more candidates look promising.
+Never name a candidate whose narrative has to say it also holds other flows: find the smaller candidate for the one
+job, or list it. Never name one that is not deliverable (the test in `references/method.md`): say what it needs. Split or merge candidates when the evidence says one group is two jobs or two are one. See
+`references/method.md`.
+
+**5. Resolve what you can.** For each ambiguous reference inside a candidate you reviewed, look for evidence
+(the schema the same mapping writes, the SQL, the other tables it reads). Resolve with it, or mark `askUser`.
+
+**6. Write `review.json`, build, and check it.**
 
 ```bash
-uv run --project "<assessment_skill_dir>" python \
-  "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" landing --offset 0 --limit 25
-uv run --project "<assessment_skill_dir>" python \
-  "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" groups --offset 0 --limit 25
+scai assessment use-cases build   # only when review.json holds a definition
+scai assessment use-cases check
 ```
 
-`landing` lists the landing objects, largest flow first, with their shape,
-group, `flowSize`, source path, exit citations and hints; `--group <key>`
-restricts it to one group. `groups` pages the fact sheets, one per anchor
-group: anchors by shape, exits (`detectionsByKind`, `citations`), reviewer
-`hints`, member counts and types, the shared foundation it touches, the groups
-it overlaps (`sharedWith`) and header comments. Page both until `next` is null.
+`build` computes the use cases you defined and writes `built.json`; run it again whenever a definition
+changes. `check` prints every problem, one per line, and exits 1 while there is any. Fix every problem it lists, at most
+three rounds. The format is in
+[references/review-format.md](references/review-format.md).
 
-For each landing object you place, see its flow:
+**7. Present.** In this order: the workload; the use cases you named, grouped by subject area; the other
+potential use cases;
+the CUR problems and ambiguous references in plain language; and a line saying the user can ask about any
+use case ("Tell me more about the business use case <a name you gave>"), to explore more of the list, or for a
+focused search ("find the use case around X").
 
-```bash
-scai assessment waves query flow --id <landing object id> --json
-```
+## On-demand: a use case around something
 
-Then read the source of the landing object and of the main jobs on its flow,
-their header comments and the cited exits. What the code says the object is
-for decides the outcome, not its folder, schema or name. Use the other
-`scai assessment waves query` operations (`relations`, `find`, `downstream`)
-when a flow is not enough.
+When the user names a report, a process, an object or describes a use case, put it first:
 
-### 5. Write the draft
+1. Find it with `api units --name`, `--schema`, `--similar-to`; read what you found.
+2. Find the candidates that contain those units (`scai assessment use-cases list --id`, or search `memberIds`).
+   If one is the use case, adopt it. If none is, or the one you find is cut in the wrong place, define the use
+   case with the unit as a seed (`scai assessment use-cases preview --seed ID`, widen with `--depth`, narrow
+   with `--stop-at` and `--exclude`), and say that it was not one of the candidates.
+3. Review it as in step 4 and show what you found: what it does, where it ends, its size, what it still needs
+   and its open questions. Do not write anything yet. Then ask what to do with it (see Ask what to do next).
+4. When the user chooses to add it, write it to `review.json` as a `useCase` with `addedAt` set to the current
+   UTC time (`date -u +%Y-%m-%dT%H:%M:%SZ`). There is no cap on added use cases and none of the five is
+   demoted: the one with `addedAt` is not counted toward five. The pages list added use cases first, newest
+   first, like a queue, then the rest by name. That is the order they were asked for, not a ranking.
+   Run `scai assessment use-cases check` as in step 6. An added use case that was `listed` or `rejected` before changes its
+   entry in place; keep its other fields.
 
-Write `artifacts/assessment/waves/catalog-draft.json` per
-[references/contract.md](references/contract.md): one entry per outcome. List
-the landing objects that serve it in `anchorIds`, and use `groupKeys` only when
-every landing object of the group serves that outcome. Landing objects of one
-folder can belong to different use cases, and one use case can span folders
-and schemas: survey analysis tables in an operations sandbox belong with the
-survey flow that feeds them. Merge groups that `sharedWith` and their sources
-show are one outcome; list groups that serve the platform under
-`technicalGroups` with a reason. Then:
+Ask one question only when two different things match and the request does not say which.
 
-```bash
-uv run --project "<assessment_skill_dir>" python \
-  "<assessment_skill_dir>/business-use-cases/scripts/catalog_draft.py" unplaced
-```
+## Ask what to do next
 
-Place or explain what it lists, largest first.
+In on-demand and explain mode every answer about a use case ends with a question that has options, asked
+with the host's multiple-choice question tool (in a host without one, a numbered list in the message). Never end
+with an open "want me to…?" line, and never wait for the user to guess what they can do. The options are:
 
-When a package or script clearly writes or reads a table the registry does not
-connect it to, record the edge in `graph-enrichment.json` (see the contract)
-with its evidence. Waves commands add those edges in memory; the registry is
-never modified.
+- **A use case found for them, not yet on the list:** add it to the use cases; tell me more about it (open
+  questions, what it needs, what it overlaps); find another; change it (wider, narrower, other seeds); no thanks.
+- **A use case already on the list:** tell me more (its open questions, a part of it); look at another use case;
+  find or define one around something I name; done.
 
-### 6. Build, check and rate
+Add the use case only after the user picks "add"; no answer, or "no thanks", leaves `review.json` as it is.
+The question is not asked in assessment mode, which never asks.
 
-```bash
-scai assessment waves catalog --json
-uv run --project "<assessment_skill_dir>" python \
-  "<assessment_skill_dir>/business-use-cases/scripts/compose_use_cases.py" check
-scai assessment waves use-cases --json
-```
+## Explain: tell me more about a use case
 
-`waves catalog` writes `use-case-catalog.json` and the same use cases to
-`business-use-cases.json`; each use case's members are the union of its landing
-objects' flows. On `ASM0055` it lists every problem; fix the draft and re-run,
-at most **three** times. A use case listed in `summary.oversized` holds more
-than `summary.oversizedAbove` objects and almost always joins several
-outcomes: split it by landing object and rebuild. `check` reviews the
-narratives in `business-use-cases.json`; fix them in `catalog-draft.json` and
-rebuild.
+When the user asks about a use case already found (by its name, or any part of it), answer from the files the
+last run wrote. Do not run `scai assessment use-cases discover` again unless `candidates.json` is missing.
 
-Name each use case for the outcome ("Daily and Weekly Booking Snapshots"),
-never for its bin, token or schema ("BKG data (LUV_ALL)"). Each narrative is an analysis of that use case
-alone, written for a person reading the report who knows none of the code:
-`purpose` says what it is, what it does in the system and what it resolves, in two or
-three sentences; `howFound` says how the use case was identified, from where
-the data comes, what happens to it, and where all of this use case's data lands;
-`whyFound` and `enablesOnSnowflake` are one card on the page (Why migrate this)
-and together say why it is worth moving and what people can do on Snowflake once
-it is there, including when no BI layer was provided; each consideration
-belongs to that use case alone. Follow "Write the narrative" in
-[references/adjudication.md](references/adjudication.md) card by card. Name a
-table, a schema, a view, a script or a job only when the sentence says what it
-is. `howFound` is never how you found the bin. `whyFound` and `enablesOnSnowflake` must say
-something that would be false of the others. A sentence reused with the name
-swapped is not finished; rewrite it from that use case's objects and source.
-Read the sources of each use case's main workflows, routines and views before
-writing about it, and cite at least one file you read in `evidence` (for
-example `source/_etl/<repo>/<folder>/tasks/<workflow>.xml`). Mentioning `scai`,
-a bin id, a dry run, layer prefixes or root counts is not an analysis, and
-`check` rejects it, as it rejects evidence that cites no source file, a
-one-sentence purpose, generic platform claims, an unexplained object name, and a
-sentence or a consideration repeated on another use case. Fix
-everything it lists before rating.
+1. Find it: `scai assessment use-cases list --use-case "<words from its name>"`. It prints a briefing: the review (narrative, evidence, open questions), counts, where it ends, its entry jobs and
+   processes, its stages, what it still needs (`gaps`: missing, shared, tables nothing loads, parameterized names,
+   copied mappings) and the use cases it overlaps. When several names match, it lists them and exits 1: ask
+   which one.
+   When none matches, look through `review.json` (`listed` and `rejected` entries have reasons) or treat the
+   request as a focused search (above).
+2. Answer what was asked, in plain words, from the briefing. For what the briefing does not hold (what a job
+   does, what feeds a table, why an object is missing), read it: `scai assessment api source`, `units --id`,
+   `neighbors` (`../cur-api/SKILL.md`). Name objects by their names, never by ids.
+3. "Tell me more" with no other question gets: what it does and the evidence for it; where its data ends up;
+   its size (objects, jobs, stages); what it still needs before it can migrate, each in one line with what to do
+   (provide missing objects, resolve parameterized names during migration, skip copies of mappings, load the
+   tables nothing loads); the use cases it overlaps; and its open questions. End by offering to go deeper on
+   any part, as the options of Ask what to do next, not as an open line.
 
-`<assessment_skill_dir>` is the parent `assessment` skill directory, the one
-that holds `pyproject.toml`.
+Never change `review.json` to answer a question. Rename, merge, reject or name another use case only when the
+user asks, then run `scai assessment use-cases check` as in step 6.
 
-On `ASM0050` the error lists every problem as `useCases[i].field`. Fix them all
-and re-run, at most **three** times. Still failing: return `error` with the
-remaining problems. `status: noUseCases` means nothing rated is deployable:
-skip step 7, because there is no wave to plan, and return with a summary
-saying so and `wave_plan: null` — `error`, because a catalog with no
-deployable use case is not a finished run.
-
-### 7. Plan
-
-In assessment mode, stop here: the parent merges the other-objects draft into
-yours, rebuilds and plans once, so `wave_plan` is `null` in your return. The
-step below is for a run without the parent, and for on-demand mode.
-
-```bash
-scai assessment waves plan --json
-```
-
-With no options, every rated use case becomes a wave in rank order; closing
-pending waves hold every deployable object the use cases did not place. Read
-`use-cases.json` for the top three.
-
-### 8. Return
+## Return (assessment mode)
 
 ```json
 {
   "sub_skill": "business-use-cases",
   "status": "ok | error",
-  "output_json": "<project_dir>/artifacts/assessment/waves/use-cases.json | null",
-  "wave_plan": "<project_dir>/artifacts/assessment/waves/wave-plan.json | null",
-  "summary": "<rated / undeployable counts, waves planned, evidenced vs proposed>",
-  "catalog": {
-    "use_cases": 0,
-    "evidenced": 0,
-    "proposals": 0,
-    "deployable_objects": 0,
-    "covered_objects": 0,
-    "unplaced_groups": 0,
-    "estate": {"technicalGroup": 0, "copy": 0, "plumbing": 0, "dataOnly": 0, "unknown": 0}
-  },
-  "context": {
-    "reviewed": ["scheduler"],
-    "not_provided": ["usage"],
-    "unusable": []
-  },
-  "top_use_cases": [
-    {
-      "rank": 1,
-      "id": "<slug>",
-      "name": "<name>",
-      "purpose": "<one sentence>",
-      "objects": 0, "sql": 0, "etl": 0, "bi": 0,
-      "confidence": "high | medium | low",
-      "wave": 1
-    }
+  "output_json": "<project_dir>/artifacts/assessment/use-cases/review.json | null",
+  "summary": "<candidates found, reviewed, use cases named, rejected, to confirm>",
+  "workload": {"dialect": "", "etl": true, "bi": false, "units": 0, "missing": 0},
+  "use_cases": [
+    {"name": "", "purpose": "<one sentence>", "objects": 0, "status": "confirmed | proposed",
+     "confidence": "high | medium | low", "missing": 0, "open_questions": 0}
   ],
+  "candidates": {"ending": 0, "report": 0, "batchUpdate": 0, "reviewed": 0},
+  "context": {"reviewed": ["scheduler"], "not_provided": ["usage"], "unusable": []},
+  "health": {"anomalies": 0, "ambiguous_references": 0, "ask_user": 0},
   "error": "<message> | null"
 }
 ```
 
-`top_use_cases` holds at most three entries, rank order, copied from
-`use-cases.json` and `wave-plan.json` — never retyped from memory. `catalog`
-is copied from `use-case-catalog.json` (`summary.useCases`,
-`summary.evidenced`, `summary.proposals`, `summary.deployableObjects`,
-`summary.coveredObjects`, `summary.unplacedGroups`, `estate.counts`). When
-`proposals` is most of the catalog, the summary says so plainly: the drop holds
-no exits or reports for those outcomes, and query logs, scheduler exports or
-the BI layer would confirm them. `context` copies the kinds from
-`use-case-context.json` by status, so the parent can say what was reviewed and
-which input, when provided, would make the catalog more complete.
+`use_cases` holds every use case you named, copied from `review.json` and `candidates.json`, never retyped
+from memory. `status` is `ok` only when discovery ran, `scai assessment use-cases check` reports no problem,
+and at least one use case is named. Return `error`, with the reason, when discovery failed, a step was skipped
+or the check still fails after three rounds.
 
-In assessment mode `top_use_cases` are read from `use-cases.json` with
-`wave: null`; the parent fills the waves after it plans.
+## Downstream
 
-`status` is `ok` only when every step ran and the catalog holds at least one use case.
-Return `error`, with the reason in `error`, when `configure` failed, when a
-step was skipped, or when `waves catalog` still fails after three rounds.
-
-## On-demand mode
-
-The request names something: "a wave for the payroll app", "a use case around
-Synergy decisioning", "migrate the stock report first", or one object. The
-context review belongs to assessment mode: leave `use-case-context.json` as it is.
-
-1. Call `configure(project_dir=...)`. Locate it with `query find --name`, then
-   `query relations`, `query flow` and `query closure` on what you found. Ask one question
-   only when two different outcomes match and the request does not say which.
-2. Read the existing `business-use-cases.json` (create it with
-   `schemaVersion: 1` when absent) and add or replace one entry. The user
-   asked for it, so `"origin": "onDemand"` and `"status": "confirmed"`. A
-   single object is a use case seeded with that one id. Keep every other
-   entry, and write the narrative as for any other use case.
-3. Run `scai assessment waves use-cases --json`, then plan the new case first
-   and the other rated cases after it in rank order:
-
-   ```bash
-   scai assessment waves plan --use-case <new-id> --use-case <rank-1-id> ... --json
-   ```
-
-   Every use case must be listed: a rated case left off the command lands in
-   the closing wave. `--object <id>` adds a wave for one object without a use
-   case, but object waves always follow the use-case waves.
-4. Answer with the use case's name, purpose, counts and wave number, and the
-   dashboard path `/assessment/planning/use-cases/<id>`. When `configure`
-   reported a dashboard URL, give the full link `<url>/assessment/planning/use-cases/<id>`.
+The HTML report's **Use cases** tab (`generate_multi_report.py --use-cases-dir`, by default this folder) and
+the dashboard's Wave planning page read `candidates.json`, `built.json` and `review.json` and nothing else for use cases.
+Size-based `scai assessment waves` still assigns every deployable object a wave; it does not read
+`review.json`.
 
 ## Reference
 
-- [references/adjudication.md](references/adjudication.md) — confirm, merge, drop; naming; narrative; confidence
-- [references/contract.md](references/contract.md) — `anchors.json`, `catalog-draft.json`, `use-case-catalog.json`, `business-use-cases.json`, `graph-enrichment.json`, `coverage.json`, `clusters.json`; the closure rule and the ceiling
-- [references/large-workloads.md](references/large-workloads.md) — sizing, clustering, the dry run, fact sheets and narratives at scale
-- [references/other-objects.md](references/other-objects.md) — the agent beside this one: use cases deduced by AI analysis from what no evidence backs, in `other-objects-draft.json`
-- [references/context-review.md](references/context-review.md) — reviewing a scheduler export, SQL Server Agent jobs and a usage summary, and writing `use-case-context.json`
-- `references/sql-agent-jobs.sql` — the read-only msdb query the parent hands out when SSIS users will provide their Agent jobs later
-- `scripts/compose_use_cases.py` — `bins`, `compose` and `check` over `clusters.json` and `business-use-cases.json`
-- `scripts/catalog_draft.py` — `lineage` over `data-lineage.json`; `landing`, `groups` and `unplaced` over `anchors.json` and `catalog-draft.json`; `unevidenced`, `check-ai` and `merge` for the other-objects search
+- [references/method.md](references/method.md): how to read the workload, the CUR's known problems, how to review a candidate, resolve a reference, read ETL, use context files
+- [references/review-format.md](references/review-format.md): `review.json`, field by field, and how to present
+- `../cur-api/SKILL.md`: the API every query here goes through
+- `references/sql-agent-jobs.sql`: the read-only `msdb` query the parent hands out when SSIS users will provide their Agent jobs later
+- `scai assessment use-cases discover` (writes `candidates.json`), `list` (looks through it, briefs a use case with `--use-case`), `preview` (tries a use case you define, without saving), `build` (computes the ones in `review.json` into `built.json`), `check` (validates `review.json`); `scai assessment use-cases <command> --help` for every option

@@ -56,7 +56,7 @@ Load at **Steps 5-6** (code generation and self-check). These rules govern seman
 - Treat DATA step as **row-by-row procedural execution**, not simple set-based SQL
 - Preserve implicit OUTPUT at end of iteration (when no explicit OUTPUT statement)
 - Preserve explicit OUTPUT, DELETE, RETURN, and STOP behavior exactly
-- Preserve `_N_` semantics when used → `ROW_NUMBER() OVER (ORDER BY 1)`
+- Preserve `_N_` semantics when used → `ROW_NUMBER() OVER (ORDER BY <sort keys>, _SRC_ROW)`
 - If one input row can create zero, one, or multiple output rows, preserve that behavior
 - Preserve ordering dependencies that influence retained values or lag behavior
 
@@ -73,9 +73,17 @@ Load at **Steps 5-6** (code generation and self-check). These rules govern seman
 - Preserve LAG behavior exactly; LAG in SAS always reads from the **input queue** regardless of WHERE
 - Preserve multiple retained variables with interdependent updates
 - If RETAIN or LAG depends on sorted groups, preserve same partitioning and order
-- **Tie order:** SAS processes rows with equal BY/sort keys in input order; ROW_NUMBER/QUALIFY does not.
-  End the ORDER BY with `_SRC_ROW` when the load keeps it, else a deterministic column marked
-  `-- TIEBREAK: assumed <col>; SAS uses input order` plus a `MANUAL_REVIEW_REQUIRED` report entry
+
+### Rule: Row Order and Suspected Defects (assessment `behavior_findings`)
+- SAS breaks ties in input order (NODUPKEY, FIRST./LAST., RETAIN, LAG, `_N_`, MERGE); a Snowflake
+  window does not. When the inputs have `_SRC_ROW` (`tables.py get` lists it; the sas7bdat loader
+  adds it on request), end every ROW_NUMBER / FIRST_VALUE / LAG / running-window ORDER BY with it;
+  `LAST.` is `ORDER BY <keys> DESC, _SRC_ROW DESC`. Otherwise use `-- TIEBREAK:`. Never order by a constant.
+- Apply each finding's directive, then tag the block: `-- ORDER: <rule> keys=<cols>` (unique key),
+  `-- TIEBREAK: assumed <col>; SAS uses input order` (no `_SRC_ROW`; also a `MANUAL_REVIEW_REQUIRED`
+  entry), `-- NONREPRODUCIBLE: <col>` (random/clock values), `-- SAS_DEFECT_SUSPECTED: <what SAS does>`.
+- `DEF_*` findings: reproduce what SAS does (e.g. a non-retained variable is missing on later rows);
+  never fix it silently -- the report lists it for the customer.
 
 ### Rule: MERGE vs JOIN Semantics
 - SAS MERGE is **NOT** automatically equivalent to a SQL JOIN
@@ -202,6 +210,8 @@ when one of these holds, and say which in a trailing comment (`-- TYPE: <reason>
 - a run failed with `Numeric value ... is not recognized` / a type-mismatch error on that column.
 
 With no evidence, convert as written. A column name (`*_ID`, `*_AMT`, `*_DT`) is never evidence.
+SAS numbers are 8-byte floats: a computed ratio or sum can differ in the last digits from NUMBER math;
+compare with `--digits`, do not cast to force equality.
 `sql_check.py lint` flags `TRY_TO_*`, `::VARCHAR` on join keys, and `TO_DATE(col…)` that lack a
 `-- TYPE:` reason.
 

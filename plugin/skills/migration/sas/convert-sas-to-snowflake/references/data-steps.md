@@ -116,9 +116,9 @@ RUN;
 ```sql
 CREATE OR REPLACE TABLE first_last AS
 SELECT *,
-  CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_var ORDER BY sort_col) = 1 
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_var ORDER BY sort_col, _SRC_ROW) = 1
        THEN 1 ELSE 0 END AS first_flag,
-  CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_var ORDER BY sort_col DESC) = 1 
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_var ORDER BY sort_col DESC, _SRC_ROW DESC) = 1 
        THEN 1 ELSE 0 END AS last_flag
 FROM sorted_data;
 ```
@@ -138,7 +138,7 @@ RUN;
 ```sql
 CREATE OR REPLACE TABLE last_per_group AS
 SELECT * FROM data
-QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY sort_col DESC) = 1;
+QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY sort_col DESC, _SRC_ROW DESC) = 1;
 ```
 
 ### MERGE (Joins) - SQL
@@ -479,9 +479,9 @@ When multiple of these interact, use a stored procedure with explicit cursor log
 
 | SAS Variable | Meaning | Snowflake Equivalent |
 |-------------|---------|---------------------|
-| `_N_` | Current iteration number (1-based) | `ROW_NUMBER() OVER (ORDER BY 1)` or explicit ordering |
+| `_N_` | Current iteration number (1-based) | `ROW_NUMBER() OVER (ORDER BY _SRC_ROW)` |
 | `_ERROR_` | Error flag (0/1) | No direct equivalent; use TRY_* functions |
-| `END=last_obs` | Flag set on last observation | `ROW_NUMBER() OVER (ORDER BY sort_col DESC) = 1` |
+| `END=last_obs` | Flag set on last observation | `ROW_NUMBER() OVER (ORDER BY _SRC_ROW DESC) = 1` |
 
 ---
 

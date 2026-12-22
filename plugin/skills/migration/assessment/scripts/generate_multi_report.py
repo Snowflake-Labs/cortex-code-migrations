@@ -57,6 +57,7 @@ from dynamic_sql_ewi_details import (  # noqa: E402
 from snowconvert_reports.console_utils import DONE  # noqa: E402
 from snowconvert_reports.ewi_heatmap import EWI_HEATMAP_CSS  # noqa: E402
 from snowconvert_reports.services.assessment_metadata import (  # noqa: E402
+    read_provided_inputs,
     resolve_assessment_name,
 )
 
@@ -103,6 +104,14 @@ except ImportError as e:
     print(f"Warning: Informatica report generator not available: {e}", file=sys.stderr)
     INFORMATICA_SUPPORT = False
 
+# DataStage report generator (optional)
+try:
+    from datastage_report import generate_datastage_html_content
+    DATASTAGE_SUPPORT = True
+except ImportError as e:
+    print(f"Warning: DataStage report generator not available: {e}", file=sys.stderr)
+    DATASTAGE_SUPPORT = False
+
 # Anti-Patterns report generator (optional)
 try:
     from anti_patterns_report import generate_anti_patterns_html_content
@@ -120,16 +129,13 @@ except ImportError as e:
     DATA_LINEAGE_SUPPORT = False
 
 try:
-    from business_use_cases_report import (
-        BUSINESS_USE_CASES_CSS,
-        load_json_object as load_business_use_cases_json,
-        render_business_use_cases_html,
-        render_pending_objects_html,
-    )
+    from business_use_cases_report import BUSINESS_USE_CASES_CSS, render_business_use_cases_html
+    from discovery_use_cases import USE_CASES_DIR, load_use_cases
     BUSINESS_USE_CASES_SUPPORT = True
 except ImportError as e:
     print(f"Warning: Business use cases report generator not available: {e}", file=sys.stderr)
     BUSINESS_USE_CASES_SUPPORT = False
+    USE_CASES_DIR = Path("artifacts") / "assessment" / "use-cases"
 
 from conversion_issues_report import (
     conversion_issues_css,
@@ -165,6 +171,11 @@ try:
         redshift_workload_insights_css,
         render_redshift_workload_insights_extract_html,
         render_redshift_workload_insights_tab_html,
+    )
+    from vertica_workload_insights import (
+        render_vertica_workload_insights_extract_html,
+        render_vertica_workload_insights_tab_html,
+        vertica_workload_insights_css,
     )
     from sqlserver_workload_insights import (
         render_workload_insights_extract_html,
@@ -1224,23 +1235,30 @@ def inventory_membership(entries: list[dict]) -> dict[str, tuple[frozenset, froz
     }
 
 
-def _effort_by_row(effort_summary: dict | None) -> dict[str, tuple[int, int, int]] | None:
-    """``(objects, priced, fully_converted)`` per inventory row, summed from the
-    effort artifact's ``ddl_summary``: objects counts the pending ones too,
-    priced is its ``total``. ``None`` without an artifact, or for one written
-    before ``fully_converted`` (its shares counted converted objects)."""
+def _effort_by_row(effort_summary: dict | None) -> dict[str, tuple[int, int, int, bool]] | None:
+    """``(objects, priced, fully_converted, leaves_out_helpers)`` per inventory
+    row, summed from the effort artifact's ``ddl_summary``. Objects counts every
+    object it holds, generated helpers and pending ones included. Priced and
+    fully converted are its source pair (C#'s ``source_total`` and
+    ``source_fully_converted``), which leaves the generated helpers out; an
+    artifact written before that pair gives ``total`` and ``fully_converted``,
+    helpers included, and ``leaves_out_helpers`` is ``False``. ``None`` without
+    an artifact, or for one written before ``fully_converted`` (its shares
+    counted converted objects)."""
     ddl = (effort_summary or {}).get("ddl_summary")
     if not isinstance(ddl, dict) or not all("fully_converted" in st for st in ddl.values()):
         return None
-    rows: dict[str, tuple[int, int, int]] = {}
+    has_source = all("source_total" in st and "source_fully_converted" in st for st in ddl.values())
+    priced_key, converted_key = ("source_total", "source_fully_converted") if has_source else ("total", "fully_converted")
+    rows: dict[str, tuple[int, int, int, bool]] = {}
     for object_type, stats in ddl.items():
         key = _inventory_row_of_type(object_type)
-        objects, priced, converted = rows.get(key, (0, 0, 0))
-        total = int(stats.get("total") or 0)
+        objects, priced, converted, _ = rows.get(key, (0, 0, 0, has_source))
         rows[key] = (
-            objects + total + int(stats.get("pending_count") or 0),
-            priced + total,
-            converted + int(stats.get("fully_converted") or 0),
+            objects + int(stats.get("total") or 0) + int(stats.get("pending_count") or 0),
+            priced + int(stats.get(priced_key) or 0),
+            converted + int(stats.get(converted_key) or 0),
+            has_source,
         )
     return rows
 
@@ -1252,15 +1270,18 @@ def workload_inventory_rows(
 ) -> list[dict]:
     """The Workload Inventory rows: the wave plan's objects per row (missing
     references under Other, from ``WavesJsonAdapter.inventory_categories``), and
-    the effort artifact's fully converted share of that row's priced objects
-    (C#'s ``pct_auto``, ``fully_converted / total``, over the row's types),
-    as a fraction of one. Parameter references have no row.
+    the effort artifact's fully converted share of that row's priced source
+    objects (``source_fully_converted / source_total`` over the row's types,
+    from :func:`_effort_by_row`), as a fraction of one. Parameter references have no row.
 
-    Fully Converted is ``None`` when nothing in the row is priced yet, or
-    unless the registry shows the artifact counted exactly the row's objects
-    (``membership``, from :func:`inventory_membership`) and the artifact's own
-    count of them agrees: a share of other objects would not belong to the row.
-    Generated helper functions are the one difference allowed.
+    Fully Converted is ``None`` when nothing in the row is priced yet, when an
+    artifact written before the source fields priced helpers under the row
+    (its share counts them), or unless the registry shows
+    the artifact counted exactly the row's objects (``membership``, from
+    :func:`inventory_membership`) and the artifact's own count of them agrees:
+    a share of other objects would not belong to the row. Generated helper
+    functions are the one difference allowed in the count, and the source
+    pair leaves them out of the share, as the row's count leaves them out.
     """
     counts: dict[str, int] = {}
     for category, count in (inventory_categories or {}).items():
@@ -1276,8 +1297,10 @@ def workload_inventory_rows(
         helpers = 0
         if effort is not None and membership is not None:
             counted, priced_ids, helpers = membership.get(key, (frozenset(), frozenset(), 0))
-            objects, priced, converted = effort.get(key, (0, 0, 0))
-            if counted == priced_ids and len(counted) == count and objects == count + helpers and priced > 0:
+            objects, priced, converted, leaves_out_helpers = effort.get(key, (0, 0, 0, True))
+            same_objects = counted == priced_ids and len(counted) == count and objects == count + helpers
+            # An artifact without the source pair counts the helpers in its share.
+            if same_objects and (leaves_out_helpers or helpers == 0) and priced > 0:
                 fully_converted_pct = converted / priced
         rows.append({"type": key, "label": label, "count": count, "fully_converted_pct": fully_converted_pct})
     return rows
@@ -1479,19 +1502,6 @@ def _planning_tab(tab_id: str, body: str) -> str:
     )
 
 
-def _optional_report_json(path: Path) -> Optional[Dict]:
-    """A companion artifact. Missing is normal; present but unreadable is a warning."""
-    if not path.is_file() or not BUSINESS_USE_CASES_SUPPORT:
-        return None
-    loaded = load_business_use_cases_json(path)
-    if loaded is None:
-        print(
-            f"Warning: could not read {path.name}; the business use cases report omits it.",
-            file=sys.stderr,
-        )
-    return loaded
-
-
 APP_VERSION_ENV = "AIM_APP_VERSION"
 
 
@@ -1534,10 +1544,11 @@ def generate_multi_report(
     anti_patterns_json: Path = None,
     informatica_json: Path = None,
     informatica_source_dir: Path = None,
+    datastage_json: Path = None,
     effort_estimates_json: Path = None,
     workload_insights_json: Path = None,
     data_lineage_json: Path = None,
-    use_cases_json: Path = None,
+    use_cases_dir: Path = None,
     project_dir: Path = None,
     conversion_issues_json: Path = None,
     plugin_version: Optional[str] = None,
@@ -1580,7 +1591,7 @@ def generate_multi_report(
         else:
             print(f"ERROR: Waves data failed to load from {waves_json}. The Waves tab will be missing from the report.", file=sys.stderr)
             # If waves was the only requested data source, this is a hard failure
-            if not exclusion_json and not dynamic_sql_json and not ssis_json and not informatica_json and not anti_patterns_json and not workload_insights_json:
+            if not exclusion_json and not dynamic_sql_json and not ssis_json and not informatica_json and not datastage_json and not anti_patterns_json and not workload_insights_json:
                 raise ValueError(f"Failed to load waves data and no other data sources were provided")
     
     # Load SSIS data
@@ -1618,13 +1629,26 @@ def generate_multi_report(
         except Exception as e:
             print(f"Warning: Could not load Informatica data: {e}", file=sys.stderr)
 
+    # Load DataStage data
+    datastage_data = None
+    has_datastage = False
+    if datastage_json and DATASTAGE_SUPPORT:
+        print(f"Loading DataStage data from {datastage_json}...")
+        try:
+            datastage_data = load_json_data(datastage_json)
+            has_datastage = True
+            if not exclusion_json and not dynamic_sql_json and not waves_info and not ssis_data and not informatica_data:
+                default_tab = 'etl'
+        except Exception as e:
+            print(f"Warning: Could not load DataStage data: {e}", file=sys.stderr)
+
     # Load Anti-Patterns data
     has_anti_patterns = False
     if anti_patterns_json and ANTI_PATTERNS_SUPPORT:
         print(f"Loading anti-patterns data from {anti_patterns_json}...")
         try:
             has_anti_patterns = Path(anti_patterns_json).is_file()
-            if has_anti_patterns and not exclusion_json and not dynamic_sql_json and not waves_info and not ssis_data and not informatica_data:
+            if has_anti_patterns and not exclusion_json and not dynamic_sql_json and not waves_info and not ssis_data and not informatica_data and not datastage_data:
                 default_tab = 'overview'
                 initial_active_tab = 'discovery'
                 initial_discovery_tab = 'optimization'
@@ -1647,6 +1671,7 @@ def generate_multi_report(
             and not waves_info
             and not ssis_data
             and not informatica_data
+            and not datastage_data
             and not has_anti_patterns
         ):
             default_tab = 'overview'
@@ -1679,49 +1704,28 @@ def generate_multi_report(
             print(f"  - Effort overrides: {override_count} from {overrides_path.name}")
 
     business_use_cases_html = ""
-    pending_objects_html = ""
     has_business_use_cases = False
     if BUSINESS_USE_CASES_SUPPORT:
-        wave_plan_artifact = None
-        use_case_effort_artifact = None
-        use_case_context_artifact = None
-        use_cases_body = None
-        if use_cases_json:
-            print(f"Loading business use cases from {use_cases_json}...")
-            use_cases_artifact = load_business_use_cases_json(use_cases_json)
+        use_cases_artifact = None
+        if use_cases_dir:
+            print(f"Loading business use cases from {use_cases_dir}...")
+            use_cases_artifact = load_use_cases(use_cases_dir)
+            if use_cases_artifact is not None:
+                use_cases_artifact["provided"] = read_provided_inputs(project_dir)
             if use_cases_artifact is None:
                 print(
-                    f"Warning: business use cases could not be read: {use_cases_json}",
+                    f"Warning: {use_cases_dir} has no usable candidates.json and review.json; "
+                    "the business use cases report omits them.",
                     file=sys.stderr,
                 )
-            else:
-                plan_path = Path(use_cases_json).parent / "wave-plan.json"
-                effort_path = Path(use_cases_json).parent / "use-case-effort.json"
-                context_path = Path(use_cases_json).parent / "use-case-context.json"
-                wave_plan_artifact = _optional_report_json(plan_path)
-                use_case_effort_artifact = _optional_report_json(effort_path)
-                use_case_context_artifact = _optional_report_json(context_path)
-                use_cases_body = render_business_use_cases_html(
-                    use_cases_artifact,
-                    wave_plan_artifact,
-                    use_case_effort_artifact,
-                    use_case_context_artifact,
-                )
-                has_business_use_cases = True
-        if use_cases_body is None:
-            use_cases_body = render_business_use_cases_html({"useCases": []})
-        business_use_cases_html = _planning_tab("business-use-cases", use_cases_body)
-        pending_objects_html = _planning_tab(
-            "pending-objects",
-            render_pending_objects_html(
-                wave_plan_artifact,
-                use_case_effort_artifact,
-                use_case_context_artifact,
-            ),
+        has_business_use_cases = use_cases_artifact is not None
+        business_use_cases_html = _planning_tab(
+            "business-use-cases",
+            render_business_use_cases_html(use_cases_artifact or {"useCases": []}),
         )
 
-    if not exclusion_data and not dynamic_sql_data and not waves_info and not ssis_data and not informatica_data and not has_anti_patterns and not effort_estimates_json and not workload_insights_json and not has_data_lineage and not has_business_use_cases:
-        raise ValueError("At least one data source (exclusion, dynamic SQL, waves, SSIS, Informatica, anti-patterns, effort estimates, workload insights, data lineage, or business use cases) must be provided")
+    if not exclusion_data and not dynamic_sql_data and not waves_info and not ssis_data and not informatica_data and not datastage_data and not has_anti_patterns and not effort_estimates_json and not workload_insights_json and not has_data_lineage and not has_business_use_cases:
+        raise ValueError("At least one data source (exclusion, dynamic SQL, waves, SSIS, Informatica, DataStage, anti-patterns, effort estimates, workload insights, data lineage, or business use cases) must be provided")
 
     # Process exclusion data — schema produced by `scai assessment object-exclusion`
     # is the single source of truth; field names below match that schema directly.
@@ -1881,6 +1885,8 @@ def generate_multi_report(
         informatica_json=informatica_json if has_informatica else None,
         informatica_source_dir=informatica_source_dir,
         informatica_registry_dir=registry_dir,
+        has_datastage=has_datastage,
+        datastage_json=datastage_json if has_datastage else None,
         output_file=output_file,
         dynamic_sql_meta=dynamic_sql_meta,
         exclusion_summary=exclusion_summary,
@@ -1918,7 +1924,6 @@ def generate_multi_report(
         project_dir=project_dir,
         conversion_issues_artifact=_conversion_issues_artifact(project_dir, conversion_issues_json),
         business_use_cases_html=business_use_cases_html,
-        pending_objects_html=pending_objects_html,
         business_use_cases_css=BUSINESS_USE_CASES_CSS if BUSINESS_USE_CASES_SUPPORT else "",
     )
     
@@ -2020,6 +2025,8 @@ def generate_html_template(
     missing_objects_data: Dict = None,
     has_anti_patterns: bool = False,
     anti_patterns_json: Path = None,
+    has_datastage: bool = False,
+    datastage_json: Path = None,
     data_lineage_json: Path = None,
     effort_assessment: Dict = None,
     workload_insights_payload: Dict = None,
@@ -2037,7 +2044,6 @@ def generate_html_template(
     project_dir: Path = None,
     conversion_issues_artifact: Dict = None,
     business_use_cases_html: str = "",
-    pending_objects_html: str = "",
     business_use_cases_css: str = "",
 ) -> str:
     """Generate the complete HTML template"""
@@ -2251,6 +2257,9 @@ def generate_html_template(
     renders_redshift_workload = workload_insights_dialect == 'redshift' or (
         not workload_insights_dialect and registry_dialect == 'redshift'
     )
+    renders_vertica_workload = workload_insights_dialect == 'vertica' or (
+        not workload_insights_dialect and registry_dialect == 'vertica'
+    )
     discovery_nav_html = f"""
                 <a href="{_section_href('discovery', home_href)}" class="nav-section" data-tab="discovery" :class="{{active: activeTab === 'discovery'}}">
                     <span>Discovery</span>
@@ -2275,6 +2284,13 @@ def generate_html_template(
             workload_insights_extract_content = (
                 render_redshift_workload_insights_extract_html()
             )
+        elif renders_vertica_workload:
+            workload_insights_content = render_vertica_workload_insights_tab_html(
+                workload_insights_payload
+            )
+            workload_insights_extract_content = (
+                render_vertica_workload_insights_extract_html()
+            )
         else:
             workload_insights_content = render_workload_insights_tab_html(
                 workload_insights_payload
@@ -2289,7 +2305,11 @@ def generate_html_template(
             else (
                 redshift_workload_insights_css()
                 if renders_redshift_workload
-                else workload_insights_css()
+                else (
+                    vertica_workload_insights_css()
+                    if renders_vertica_workload
+                    else workload_insights_css()
+                )
             )
         )
 
@@ -2337,6 +2357,7 @@ def generate_html_template(
     etl_nav_sublist = build_etl_nav_sublist(
         has_ssis=has_ssis,
         has_informatica=has_informatica,
+        has_datastage=has_datastage,
     )
     exclusion_nav_link = (
         f'<a href="{_section_href("exclusion", home_href)}" class="nav-link" '
@@ -2442,7 +2463,7 @@ def generate_html_template(
                     <h3 style="margin: 0 0 8px 0; color: #102E46; font-size: 1.1rem;">ETL Report</h3>
                     <p style="color: #64748B; font-size: 0.9rem; line-height: 1.5; margin-bottom: 16px;">
                         <strong>Goal:</strong> Assess ETL pipelines. <br>
-                        Analyze ETL packages (SSIS / Informatica PowerCenter) for migration complexity, conversion readiness, and transformation patterns.
+                        Analyze ETL packages (SSIS / Informatica PowerCenter / IBM DataStage) for migration complexity, conversion readiness, and transformation patterns.
                     </p>
                     <div style="background: #F8FAFC; padding: 10px; border-radius: 6px; font-size: 0.85rem; color: #475569;">
                         <strong>Key Insight:</strong> Review ETL workflows and packages for migration readiness.
@@ -2480,12 +2501,16 @@ def generate_html_template(
             else (
                 'Redshift query logs extract'
                 if renders_redshift_workload
-                else 'SQL Server Extended Events capture'
+                else (
+                    'Vertica query logs extract'
+                    if renders_vertica_workload
+                    else 'SQL Server Extended Events capture'
+                )
             )
         )
         workload_dimensions = (
             'users, long-running executions, and errors'
-            if renders_redshift_workload
+            if renders_redshift_workload or renders_vertica_workload
             else 'applications, users, long-running executions, and errors'
         )
         journey_steps.insert(
@@ -2617,14 +2642,24 @@ def generate_html_template(
     else:
         informatica_html = ""
 
+    # Generate DataStage HTML content
+    datastage_html = ""
+    datastage_js = ""
+    datastage_css = ""
+    if has_datastage and DATASTAGE_SUPPORT and datastage_json:
+        datastage_html, datastage_js, datastage_css = generate_datastage_html_content(
+            datastage_json, output_html_path=output_file
+        )
+
     # Combine into single ETL tab
     etl_tab_content = ""
-    if ssis_html or informatica_html:
+    if ssis_html or informatica_html or datastage_html:
         etl_tab_content = f"""
             <!-- ETL Report Tab -->
             <div class="tab-content" :class="{{active: activeTab === 'etl'}}">
                 {ssis_html}
                 {informatica_html}
+                {datastage_html}
             </div>
         """
     else:
@@ -2635,12 +2670,12 @@ def generate_html_template(
                         ETL Assessment Report
                     </h1>
                     <p style="color: #64748B; font-size: 1.1rem;">
-                        Comprehensive analysis of ETL packages (SSIS / Informatica) identified for migration.
+                        Comprehensive analysis of ETL packages (SSIS / Informatica / DataStage) identified for migration.
                     </p>
                 </div>
                 <div class="empty-state">
                     <h3>No Data Available</h3>
-                    <p>ETL assessment data was not provided. Please provide SSIS (--ssis-json) or Informatica (--informatica-json) data.</p>
+                    <p>ETL assessment data was not provided. Please provide SSIS (--ssis-json), Informatica (--informatica-json) or DataStage (--datastage-json) data.</p>
                 </div>
             </div>
         """
@@ -3776,7 +3811,6 @@ def generate_html_template(
         ("journey", journey_overview_html),
         ("discovery", discovery_html),
         ("use-cases", business_use_cases_html),
-        ("pending", pending_objects_html),
         ("overview", overview_html),
         ("conversion-issues", conversion_issues_html),
         ("effort", effort_tab_html),
@@ -3787,6 +3821,7 @@ def generate_html_template(
         ("etl", etl_tab_content),
         ("ssis", ssis_html),
         ("informatica", informatica_html),
+        ("datastage", datastage_html),
         ("json-exclusion", json_data_exclusion),
         ("json-dynamic", json_data_dynamic),
         ("data-migration", data_migration_html),
@@ -3804,7 +3839,6 @@ def generate_html_template(
         journey_overview_html: str,
         discovery_html: str,
         business_use_cases_html: str,
-        pending_objects_html: str,
         overview_html: str,
         conversion_issues_html: str,
         effort_tab_html: str,
@@ -3820,6 +3854,7 @@ def generate_html_template(
         export_data_json: str,
         ssis_js: str,
         informatica_js: str,
+        datastage_js: str,
         data_lineage_js: str,
         anti_patterns_js: str,
         workload_insights_javascript: str,
@@ -5914,6 +5949,9 @@ def generate_html_template(
         /* Informatica report styles (scoped to #informatica-report) */
 {informatica_css}
 
+        /* DataStage report styles (scoped to #datastage-report) */
+{datastage_css}
+
         /* EWI heatmap (shared by the SSIS and Informatica reports) */
 {EWI_HEATMAP_CSS}
 
@@ -6997,9 +7035,6 @@ def generate_html_template(
                     <a href="{_section_href('business-use-cases', home_href)}" class="nav-link" data-tab="business-use-cases" :class="{{active: activeTab === 'business-use-cases'}}">
                         Business use cases
                     </a>
-                    <a href="{_section_href('pending-objects', home_href)}" class="nav-link" data-tab="pending-objects" :class="{{active: activeTab === 'pending-objects'}}">
-                        Other objects
-                    </a>
                 </div>
                 <a href="{_section_href('overview', home_href)}" class="nav-section">
                     <span>Code/ETL Conversion</span>
@@ -7044,7 +7079,6 @@ def generate_html_template(
             {journey_overview_html}
             {discovery_html}
             {business_use_cases_html}
-            {pending_objects_html}
             {overview_html}
             {conversion_issues_html}
             {effort_tab_html}
@@ -7221,7 +7255,7 @@ def generate_html_template(
                     sourceDialect: {source_dialect_json},
                     // Must list every nav-link inside the group: the group is
                     // v-show'd on membership, so an omitted tab hides its own sub-nav.
-                    planningTabs: ['business-use-cases', 'pending-objects'],
+                    planningTabs: ['business-use-cases'],
                     codeEtlTabs: ['overview', 'conversion-issues', 'effort-estimates', 'waves', 'exclusion', 'dynamic-sql', 'etl'],
                     jsonData: dynamicSqlData,
                     searchQuery: '',
@@ -8328,6 +8362,11 @@ def generate_html_template(
         {informatica_js}
     </script>
 
+    <!-- DataStage Report JavaScript (job filters) -->
+    <script>
+        {datastage_js}
+    </script>
+
     <!-- Anti-Patterns Report JavaScript -->
     <script>
         {anti_patterns_js}
@@ -8461,7 +8500,6 @@ def generate_html_template(
         journey_overview_html=_empty_tab("journey"),
         discovery_html=_empty_tab("discovery"),
         business_use_cases_html=_empty_tab("business-use-cases"),
-        pending_objects_html=_empty_tab("pending-objects"),
         overview_html=_empty_tab("overview"),
         conversion_issues_html=_empty_tab("conversion-issues", "ci-tab"),
         effort_tab_html=_empty_tab("effort-estimates"),
@@ -8477,6 +8515,7 @@ def generate_html_template(
         export_data_json="[]",
         ssis_js="",
         informatica_js="",
+        datastage_js="",
         data_lineage_js="",
         anti_patterns_js="",
         workload_insights_javascript="",
@@ -8497,7 +8536,6 @@ def generate_html_template(
             ),
         ),
         "business-use-cases": (dict(business_use_cases_html=business_use_cases_html),),
-        "pending-objects": (dict(pending_objects_html=pending_objects_html),),
         "overview": (
             dict(overview_html=overview_html, effort_overrides_js=effort_overrides_js),
         ),
@@ -8521,7 +8559,12 @@ def generate_html_template(
             ),
         ),
         "etl": (
-            dict(etl_tab_content=etl_tab_content, ssis_js=ssis_js, informatica_js=informatica_js),
+            dict(
+                etl_tab_content=etl_tab_content,
+                ssis_js=ssis_js,
+                informatica_js=informatica_js,
+                datastage_js=datastage_js,
+            ),
         ),
         "data-migration": (
             dict(data_migration_html=data_migration_html, data_migration_js=data_migration_js),
@@ -8560,7 +8603,6 @@ def generate_html_template(
             "journey_overview_html": journey_overview_html,
             "discovery_html": discovery_html,
             "business_use_cases_html": business_use_cases_html,
-            "pending_objects_html": pending_objects_html,
             "overview_html": overview_html,
             "conversion_issues_html": conversion_issues_html,
             "effort_tab_html": effort_tab_html,
@@ -8575,6 +8617,7 @@ def generate_html_template(
             "export_data_json": json_data_exclusion,
             "ssis_js": ssis_js,
             "informatica_js": informatica_js,
+            "datastage_js": datastage_js,
             "data_lineage_js": data_lineage_js,
             "anti_patterns_js": anti_patterns_js,
             "workload_insights_javascript": workload_insights_javascript,
@@ -8639,23 +8682,33 @@ def _etl_nav_sublinks(links: Tuple[Tuple[str, str], ...]) -> str:
     )
 
 
-def build_etl_nav_sublist(*, has_ssis: bool, has_informatica: bool) -> str:
-    if not has_ssis and not has_informatica:
+_DATASTAGE_ETL_NAV_LINKS = (
+    ("#datastage-executive-summary", "AI Summary"),
+    ("#datastage-metrics", "Key Metrics"),
+    ("#datastage-job-classification", "Job Classification"),
+    ("#datastage-stage-breakdown", "Stage Breakdown"),
+)
+
+
+def build_etl_nav_sublist(*, has_ssis: bool, has_informatica: bool, has_datastage: bool = False) -> str:
+    platforms = [
+        (label, links)
+        for label, links, present in (
+            ("SSIS", _SSIS_ETL_NAV_LINKS, has_ssis),
+            ("Informatica", _INFORMATICA_ETL_NAV_LINKS, has_informatica),
+            ("DataStage", _DATASTAGE_ETL_NAV_LINKS, has_datastage),
+        )
+        if present
+    ]
+    if not platforms:
         return ""
-    groups: List[str] = []
-    if has_ssis and has_informatica:
-        groups.append(
-            '<div class="nav-subhead">SSIS</div>' + _etl_nav_sublinks(_SSIS_ETL_NAV_LINKS)
-        )
-        groups.append(
-            '<div class="nav-subhead">Informatica</div>'
-            + _etl_nav_sublinks(_INFORMATICA_ETL_NAV_LINKS)
-        )
-    elif has_ssis:
-        groups.append(_etl_nav_sublinks(_SSIS_ETL_NAV_LINKS))
+    if len(platforms) == 1:
+        inner = _etl_nav_sublinks(platforms[0][1])
     else:
-        groups.append(_etl_nav_sublinks(_INFORMATICA_ETL_NAV_LINKS))
-    inner = "".join(groups)
+        inner = "".join(
+            f'<div class="nav-subhead">{label}</div>' + _etl_nav_sublinks(links)
+            for label, links in platforms
+        )
     return f'<div v-if="activeTab === \'etl\'" class="nav-sublist">{inner}</div>'
 
 
@@ -8695,6 +8748,16 @@ def discover_informatica_json(project_dir: Path) -> Optional[Path]:
         artifact_glob="informatica_assessment_analysis_*.json",
         legacy_name="informatica_assessment_analysis.json",
         legacy_folder="informatica",
+    )
+
+
+def discover_datastage_json(project_dir: Path) -> Optional[Path]:
+    """The DataStage assessment JSON that `scai assessment etl generate` wrote last."""
+    return _discover_etl_json(
+        project_dir,
+        artifact_glob="datastage_assessment_analysis_*.json",
+        legacy_name="datastage_assessment_analysis.json",
+        legacy_folder="datastage",
     )
 
 
@@ -8754,6 +8817,12 @@ def main():
     )
 
     parser.add_argument(
+        '--datastage-json',
+        type=Path,
+        help='Path to IBM DataStage assessment JSON file'
+    )
+
+    parser.add_argument(
         '--registry-dir',
         type=Path,
         help='Path to SnowConvert registry directory (JSON files, preferred over CSV)'
@@ -8784,9 +8853,10 @@ def main():
     )
 
     parser.add_argument(
-        '--use-cases-json',
+        '--use-cases-dir',
         type=Path,
-        help='Path to use-cases.json produced by `scai assessment waves use-cases`.'
+        help='Directory with candidates.json and review.json from the agentic use-case discovery '
+             '(artifacts/assessment/use-cases).'
     )
 
     parser.add_argument(
@@ -8873,11 +8943,11 @@ def main():
             if candidate.is_file():
                 args.data_lineage_json = candidate
                 print(f"Using data lineage JSON: {candidate}", file=sys.stderr)
-        if not args.use_cases_json:
-            candidate = args.project_dir / "artifacts" / "assessment" / "waves" / "use-cases.json"
-            if candidate.is_file():
-                args.use_cases_json = candidate
-                print(f"Using business use cases JSON: {candidate}", file=sys.stderr)
+        if not args.use_cases_dir:
+            candidate = args.project_dir / USE_CASES_DIR
+            if (candidate / "review.json").is_file():
+                args.use_cases_dir = candidate
+                print(f"Using business use cases from: {candidate}", file=sys.stderr)
         if not args.effort_estimates_json:
             effort_dir = args.project_dir / "artifacts" / "assessment"
             if effort_dir.is_dir():
@@ -8906,9 +8976,13 @@ def main():
             args.informatica_json = discover_informatica_json(args.project_dir)
             if args.informatica_json:
                 print(f"Using Informatica JSON: {args.informatica_json}", file=sys.stderr)
+        if not args.datastage_json:
+            args.datastage_json = discover_datastage_json(args.project_dir)
+            if args.datastage_json:
+                print(f"Using DataStage JSON: {args.datastage_json}", file=sys.stderr)
 
-    if not args.exclusion_json and not args.dynamic_sql_json and not args.waves_json and not args.ssis_json and not args.informatica_json and not args.anti_patterns_json and not args.effort_estimates_json and not args.workload_insights_json and not args.data_lineage_json and not args.use_cases_json and not args.registry_dir:
-        print("Error: At least one data source (--exclusion-json, --dynamic-sql-json, --waves-json, --ssis-json, --informatica-json, --anti-patterns-json, --effort-estimates-json, --workload-insights-json, --data-lineage-json, --use-cases-json, --registry-dir, or --project-dir) must be provided", file=sys.stderr)
+    if not args.exclusion_json and not args.dynamic_sql_json and not args.waves_json and not args.ssis_json and not args.informatica_json and not args.datastage_json and not args.anti_patterns_json and not args.effort_estimates_json and not args.workload_insights_json and not args.data_lineage_json and not args.use_cases_dir and not args.registry_dir:
+        print("Error: At least one data source (--exclusion-json, --dynamic-sql-json, --waves-json, --ssis-json, --informatica-json, --datastage-json, --anti-patterns-json, --effort-estimates-json, --workload-insights-json, --data-lineage-json, --use-cases-dir, --registry-dir, or --project-dir) must be provided", file=sys.stderr)
         print_usage()
         sys.exit(1)
 
@@ -8962,10 +9036,6 @@ def main():
         )
         sys.exit(1)
 
-    if args.use_cases_json and not args.use_cases_json.exists():
-        print(f"Error: Business use cases JSON file not found: {args.use_cases_json}", file=sys.stderr)
-        sys.exit(1)
-
     # Registry-driven waves data. Two modes:
     # 1. --registry-dir + --waves-json: synthesize intrinsic data from registry,
     #    overlay algorithmic data (partitions, cycles, excluded_edges, is_picked_scc,
@@ -9012,6 +9082,9 @@ def main():
     if args.informatica_json and not args.informatica_json.exists():
         print(f"Error: Informatica JSON file not found: {args.informatica_json}", file=sys.stderr)
         sys.exit(1)
+    if args.datastage_json and not args.datastage_json.exists():
+        print(f"Error: DataStage JSON file not found: {args.datastage_json}", file=sys.stderr)
+        sys.exit(1)
     try:
             generate_multi_report(
                 output_file=args.output,
@@ -9024,10 +9097,11 @@ def main():
                 anti_patterns_json=args.anti_patterns_json,
                 informatica_json=args.informatica_json,
                 informatica_source_dir=getattr(args, 'informatica_source_dir', None),
+                datastage_json=getattr(args, 'datastage_json', None),
                 effort_estimates_json=getattr(args, 'effort_estimates_json', None),
                 workload_insights_json=getattr(args, 'workload_insights_json', None),
                 data_lineage_json=getattr(args, 'data_lineage_json', None),
-                use_cases_json=getattr(args, 'use_cases_json', None),
+                use_cases_dir=getattr(args, 'use_cases_dir', None),
                 conversion_issues_json=getattr(args, 'conversion_issues_json', None),
                 project_dir=getattr(args, 'project_dir', None),
                 plugin_version=args.plugin_version,

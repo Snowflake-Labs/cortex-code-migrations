@@ -1,6 +1,6 @@
 ---
 name: dbt-standards
-description: "Choose which dbt standards dbt-quality enforces on a dbt project or estate, rule by rule, from the project's own audit findings, and record the choices in .dbt-quality.yml. Works for SnowConvert/AIM output and hand-written dbt projects. Writes only .dbt-quality.yml, after the user approves a diff; never edits models. Triggers: tune dbt-quality rules, choose dbt standards, set up .dbt-quality.yml, too many dbt-quality findings, waive or disable a dbt-quality rule, dbt-quality thresholds, migration mode lift_and_shift / native."
+description: "Chooses which dbt-quality rules to enforce, from the project's audit findings, and records them in .dbt-quality.yml. Use to tune, waive, or disable dbt-quality rules or set thresholds."
 parent_skill: migration
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -18,7 +18,7 @@ Tell the user:
 This skill uses the `scai dbt-quality` CLI (see `../dbt-quality/SKILL.md`): `audit` for findings
 and the report's `rules` map (or `scai dbt-quality rules --code <rule_id>`) for what a rule checks. Use
 `scai dbt-quality audit` for this workflow. The migration audit flow writes markers into the models;
-`scai dbt-quality audit` writes only the report files you name. The tool
+`scai dbt-quality audit` writes only the report files, into the folder you name with `-o`. The tool
 decides what a finding is. Show what it returned. Do not judge a rule from your own reading of the
 code.
 
@@ -27,7 +27,9 @@ code.
 - Write nothing but `.dbt-quality.yml`. Never edit models, schema YAML, `dbt_project.yml`, or add
   inline `-- dbt-quality: ignore` comments. For a finding with `repair` metadata, offer the reviewed
   repair in addition to keep, waive and disable, then route to `../dbt-quality/SKILL.md`. This skill
-  does not apply repairs itself; findings with no repair use that skill's marker loop.
+  does not apply repairs itself; findings with no repair use that skill's marker loop. When the
+  audit loaded a decisions file, offer repairs first for findings with the decision `apply`, and
+  skip findings with an ignore decision (`ignore_once`, `ignore_permanently`).
 - Never write the config until the user has seen the exact diff and approved it.
 - Every rule in the config is a full, upper-case rule ID, such as `SSC-EWI-DBTARC0001`. Take it
   from the finding's `rule_id` or the rule record's title. Never use a short code (`ARC0001`) or a pack.
@@ -70,9 +72,11 @@ so the user does not decide a rule twice.
 
 ### Step 2: Baseline audit
 
-Run `scai dbt-quality audit <root> --no-group --quiet -o <scratch>/baseline.json`, with `<scratch>`
-a temporary folder outside the project, and read that JSON file. `--no-group` gives one entry per
-finding, so findings match across audits. Keep these as the baseline:
+Run `scai dbt-quality audit <root> --no-group --quiet -o <scratch>/baseline`, with `<scratch>`
+a temporary folder outside the project. It writes `DbtQualityFindings.<ts>.json` there and prints
+level 0. Do not read that JSON whole: read the keys below with `jq`, for example
+`jq '{counts: .summary.counts, categories: .summary.categories, skipped: .skipped_checks, suppressed: .suppressed, provenance: [.projects[].provenance]}' <file>`.
+`--no-group` gives one entry per finding, so findings match across audits. Keep these as the baseline:
 
 - `summary.counts`: active findings by `error`, `warning` and `information`, plus `suppressed`
 - `summary.categories`: per pack (`category`), with `error`, `warning`, `information`, `total`
@@ -182,8 +186,8 @@ new diff and wait for approval again.
 
 ### Step 6: Audit again and verify
 
-Run the same `scai dbt-quality audit` again, into `<scratch>/after.json`, and read it. Match each finding to the
-baseline by `rule_id`, `file`, `line` and `message`. Check each decision on its own, and expect a
+Run the same `scai dbt-quality audit` again, into `-o <scratch>/after`, and read the same keys. Match each finding to the
+baseline by its `id`, which a line shift does not change (`jq -r '.suggestions[].id'` on both files). Check each decision on its own, and expect a
 mode change to move architecture-tier findings for every rule. The config took effect only if all
 of these hold:
 

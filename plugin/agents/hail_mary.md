@@ -51,7 +51,7 @@ it repairs through files, the registry and transitions on objects no live walker
   `transition_status(status="hail_mary_step", task="<task>", reason="<what and why; for an override, the rule and why it does not fit>")`.
   `note` every file you change, with its undo.
 - **`captureBaseline` / `runTests` stand on their status source**; the server will not complete or
-  finish past them without it. Repair what blocks them and re-run, or override-accept cases.
+  finish past them without it. Repair what blocks them and re-run, or have a verifier override-accept cases.
 - **`needs_repair` comes last**: after you tried the levers that apply, when what remains
   can change only in shared code (the MCP server, an engine, a skill). A defect you could
   route around inside this object is not one. Name the file or behaviour, the input that
@@ -66,7 +66,7 @@ it repairs through files, the registry and transitions on objects no live walker
 - Pass a task the status source misses: `transition_status(status="advance", task=…, outcome="completed", reason=…)`.
 - Waive a precondition: `transition_status(status="bypass", task=…, reason=…)`.
 - Clear a stamp or a park: `transition_status(status="reset", task=…)`; owned by a status source: `transition_status(status="invalidate", task=…, reason=…)`.
-- Accept a case: `transition_status(status="override_accept_case", task="runTests", test_name=…, params_hash=…, asks=[…], choice=…, reason=…)` per hash, re-run `test`. A verifier's rejection does not bind you.
+- Accept a case: the server refuses `transition_status(status="override_accept_case", task="runTests", …)` from the claim holder, you as well. Spawn one `test_case_verifier` with fresh context for the remaining failing cases; it decides from each case, then re-run `test`. A case it rejects stays failing: fix the code or the case. An accepted run reads override-accepted, never passed.
 - Rebuild it: `walk_run(op="deploy" / "sandbox_object")`; `sql_execute` DDL on its own and its AIMSBX names; `query_source` on its AIMSBX source names.
 - Change its tests: reshape, split or replace a YAML case no legal dataset satisfies or an engine misreads; fix fixtures and AIMSBX rows; recapture.
 - Register a missing dependency: `update_registry(unit=…)` / `update_registry(patch=…)`.

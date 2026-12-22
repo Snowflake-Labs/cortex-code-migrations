@@ -91,6 +91,8 @@ this method existed.
 
 import xml.etree.ElementTree as ET
 
+import fieldtextdoc
+
 
 def raw_block_text(lines: list[str], ranges: list[tuple[int, int]]) -> str:
     """ARCHITECTURAL CHANGE A9, shared by the two line-numbered front-ends.
@@ -214,4 +216,8 @@ def parse(table: dict, path: str):
     if kind == "LIFT_XML":
         import alteryxdoc
         return alteryxdoc.LiftXmlDocument(path, cfg)
+    # Oracle Data Integrator: values in <Field name="X"> text, ownership stated
+    # by ID fields on a flat record list. See fieldtextdoc.py.
+    if kind == "NAMED_CHILD_TEXT_XML":
+        return fieldtextdoc.NamedChildTextXmlDocument(path, cfg)
     raise ValueError(f"no front-end for document_model.kind={kind!r}")

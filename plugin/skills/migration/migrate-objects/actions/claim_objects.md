@@ -4,7 +4,7 @@ Add new objects to the working set.
 
 > **Claim small batches.** Migrations are collaborative: an object claimed by one user is hidden from every other user's picker (`migration_status(next_objects)` excludes anyone's active claims). Claiming a large batch starves teammates of work and locks objects you may not get to for hours. Default to **showing the first 5 ready objects** (the picker's default page size) and let the user pick which to claim. Only fetch more when the user *explicitly* asks for a larger view (e.g. "show me 20", "list the whole wave"). Re-enter this skill after the user finishes a batch to show the next page.
 >
-> **Solo projects.** When `next_objects` returns `solo_project: true`, no other Snowflake user holds an open claim, so nobody else is waiting on these objects. Keep the 5-object page and the pick rules below unchanged, so still wait for a pick unless the user already named one, but drop the collaborative framing: do not warn about starving teammates, and give the page size's reason only as keeping each batch manageable.
+> **Solo projects.** When `next_objects` returns `solo_project: true`, no other Snowflake user holds an open claim, so nobody else is waiting on these objects. Keep the 5-object page and the pick rules below unchanged, so still wait for a pick unless the user already named one, but drop the collaborative framing: do not warn about starving teammates, and give the page size's reason only as keeping each batch manageable. Without `solo_project: true`, keep the collaborative framing and do not hedge it with a solo-project aside.
 >
 > **Never auto-claim.** A casual "go ahead", "yes", "claim", or "next" is approval to *enter this skill and show the picker* — it is **not** approval to claim specific IDs. Always render the picker (Step 2) and wait for the user to name which objects to claim before calling `transition_status` — unless they already named them (Step 2).
 >
@@ -29,6 +29,8 @@ migration_status(mode="next_objects")
 Render the `objects` returned by Step 1 as a numbered list with id, name, object type, and the step the object is actually at — `pending at '<next_task>'`, taken verbatim from the entry's `next_task`. Objects reach the picker at whatever step they stopped on, so never assume it is `deploy`; the app's Tasks panel labels the same payload the same way, and a guessed step contradicts it on screen. Omit the label for an entry with no `next_task`. For an entry with `deploys_with`, append `deploys with <names>`, naming those ids from the same list: it waits only on their deploy, so claimed with them one Deploy call ships both, parent first. Claimed without them it stays blocked; offer it only together.
 
 If `total_available` exceeds the number of returned `objects`, tell the user how many ready objects exist in total and that they can ask for a numeric `limit` (e.g. "show me 20") to view more.
+
+With no `objects` and `status: "stalled"`, the wave is not finished: open claims hide the objects in `excluded_objects`. Name them and their `held_by` holders, and do not call the wave complete.
 
 If the response carries `clean_tables_at_deploy` (N > 0), add one more option after the list: **Bulk-deploy N clean tables**. Those are unclaimed tables ready at `deploy` that converted with no EWI/OOS issue. Picking it is the user's pick, so go to [Bulk deploy](#bulk-deploy) instead of Step 3.
 
