@@ -66,6 +66,8 @@ PLATFORM_UNIT_EXTS: dict[str, frozenset[str]] = {
     "hop": frozenset({"hpl", "hwf"}),
     "adf": frozenset({"xml", "json"}),
     "iics": frozenset({"json"}),
+    # The project export; its `<export>.xml.schemas.json` schema map travels with it, not as a unit.
+    "odi": frozenset({"xml"}),
 }
 
 # Folder slug stays the short on-disk name (`hop`) so unit ids do not churn; each unit carries

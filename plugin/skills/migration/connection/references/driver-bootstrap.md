@@ -1,28 +1,28 @@
-# Driver Bootstrap (Oracle / Teradata)
+# Driver Bootstrap (Oracle / Teradata / Vertica)
 
-Canonical flow for resolving a NuGet `.NET` driver before any operation that talks to Oracle or Teradata. The first such operation is typically the MCP `configure` tool call (which runs `scai connection test` internally), or a direct `scai code extract` if connection setup is already done.
+Canonical flow for resolving a NuGet `.NET` driver before any operation that talks to Oracle, Teradata or Vertica. The first such operation is typically the MCP `configure` tool call (which runs `scai connection test` internally), or a direct `scai code extract` if connection setup is already done.
 
-**Use this any time a `.nupkg` driver is required.** Consumer skills (`oracle-connection`, `teradata-connection`, `extract-code-units`) should link here instead of duplicating the flow.
+**Use this any time a `.nupkg` driver is required.** Consumer skills (`oracle-connection`, `teradata-connection`, `vertica-connection`, `extract-code-units`) should link here instead of duplicating the flow.
 
 ## Scope: code only, never data migration / validation
 
-This `.NET` driver is used **only by SCAI's code pipeline** (`scai connection test`, `scai code extract`). **Data migration and data validation never need it**: the orchestrator and Data Exchange Agent are Python and reach the source through Python packages (for Teradata, `teradatasql` or Teradata ODBC) installed in their own venvs. If the user only wants to migrate or validate data, do not run this flow and do not download a NuGet package; the only dependencies to install or fix are Python ones (see `scai data doctor`).
+This `.NET` driver is used **only by SCAI's code pipeline** (`scai connection test`, `scai code extract`). **Data migration and data validation never need it**: the orchestrator and Data Exchange Agent are Python and reach the source through Python packages (for Teradata, `teradatasql` or Teradata ODBC; Vertica data support is not available yet) installed in their own venvs. If the user only wants to migrate or validate data, do not run this flow and do not download a NuGet package; the only dependencies to install or fix are Python ones (see `scai data doctor`).
 
 ## Dialect parameters
 
 Resolve these once for the dialect you are working with, then substitute them into the steps below.
 
-| Parameter | Oracle | Teradata |
-|-----------|--------|----------|
-| `<dialect>` | `oracle` | `teradata` |
-| `<package>` | `Oracle.ManagedDataAccess.Core` | `Teradata.Client.Provider` |
-| `<driver_file>` | `Oracle.ManagedDataAccess.Core.nupkg` | `Teradata.Client.Provider.nupkg` |
-| `<cache_dir>` | `~/.snowflake/scai/drivers/oracle/` | `~/.snowflake/scai/drivers/teradata/` |
-| `<nuget_url>` | `https://www.nuget.org/api/v2/package/Oracle.ManagedDataAccess.Core` | `https://www.nuget.org/api/v2/package/Teradata.Client.Provider` |
+| Parameter | Oracle | Teradata | Vertica |
+|-----------|--------|----------|---------|
+| `<dialect>` | `oracle` | `teradata` | `vertica` |
+| `<package>` | `Oracle.ManagedDataAccess.Core` | `Teradata.Client.Provider` | `Vertica.Data` |
+| `<driver_file>` | `Oracle.ManagedDataAccess.Core.nupkg` | `Teradata.Client.Provider.nupkg` | `Vertica.Data.nupkg` |
+| `<cache_dir>` | `~/.snowflake/scai/drivers/oracle/` | `~/.snowflake/scai/drivers/teradata/` | `~/.snowflake/scai/drivers/vertica/` |
+| `<nuget_url>` | `https://www.nuget.org/api/v2/package/Oracle.ManagedDataAccess.Core` | `https://www.nuget.org/api/v2/package/Teradata.Client.Provider` | `https://www.nuget.org/api/v2/package/Vertica.Data` |
 
 ## Naming guard
 
-**Never call this a JDBC driver.** It is a `.NET` driver shipped as a NuGet package. When talking to the user, refer to it as "the Oracle driver" / "the Teradata driver" or "the NuGet package".
+**Never call this a JDBC driver.** It is a `.NET` driver shipped as a NuGet package. When talking to the user, refer to it as "the Oracle driver" / "the Teradata driver" / "the Vertica driver" or "the NuGet package".
 
 ## Flow
 
@@ -91,7 +91,7 @@ Note the full path to the resulting `.nupkg`. The first call that uses the drive
 
 ### 1e. First driver-using invocation
 
-The consuming skill is responsible for the actual call. For `oracle-connection` / `teradata-connection`, this is the `configure` MCP tool call that triggers the connection test:
+The consuming skill is responsible for the actual call. For `oracle-connection` / `teradata-connection` / `vertica-connection`, this is the `configure` MCP tool call that triggers the connection test:
 
 - **After Branch A / B (driver not yet cached):**
 

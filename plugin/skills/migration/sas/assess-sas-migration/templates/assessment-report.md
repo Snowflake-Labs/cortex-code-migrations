@@ -48,7 +48,7 @@ and note that quantitative counts are LLM-derived.
 | Tier 2 (Stored Proc) | {t2_count} | {t2_pct}% | Snowflake stored procedures |
 | Tier 3 (PySpark) | {t3_count} | {t3_pct}% | PySpark via Snowpark Connect |
 
-### Complexity / Volume / Confidence
+### Complexity / Volume
 
 | Complexity | Count | % | | Volume | Count | % |
 |---|---|---|---|---|---|---|
@@ -56,7 +56,6 @@ and note that quantitative counts are LLM-derived.
 | MEDIUM | {n} | {pct}% | | MEDIUM | {n} | {pct}% |
 | HIGH | {n} | {pct}% | | HIGH | {n} | {pct}% |
 
-- **Confidence:** {dist summary — e.g. MEDIUM 41 (100%), no LOW-confidence files}
 - **Boilerplate:** {count flagged DI Studio / DataFlow-generated; note LOC inflation}
 
 ### Complexity × Volume Matrix
@@ -94,8 +93,8 @@ and note that quantitative counts are LLM-derived.
 
 ## Per-File Details
 
-| File | Lines | Blocks | Score | Complexity | Volume | Tier | Confidence |
-|------|-------|--------|-------|------------|--------|------|------------|
+| File | Lines | Blocks | Score | Complexity | Volume | Tier | Behavior risk |
+|------|-------|--------|-------|------------|--------|------|---------------|
 | {filename} | {n} | {n} | {score} | {LOW/MED/HIGH} | {LOW/MED/HIGH} | {TIER_n} | {conf} |
 ```
 
@@ -160,7 +159,9 @@ complexity). After stripping M macro-def boilerplate blocks, ~K genuine business
 1. {risk — e.g. single external dependency blocking DAG root}
 2. {risk — e.g. CALL EXECUTE scaffolding, mostly deletable}
 3. {risk — e.g. no statistical modeling → zero PySpark, de-risked}
-4. {risk — e.g. uniform MEDIUM confidence drivers}
+4. {risk — e.g. external DB passthrough in N files}
+
+{Behavior & Determinism Risks: paste the CLI's behavior_section.md here, unchanged}
 ```
 
 ---
@@ -224,6 +225,8 @@ one cross-file dependency, one external-DB reference, the most business-critical
 | 4 | {e.g. What are the row counts / refresh cadence of the top source tables?} | {Warehouse sizing + orchestration cadence} | Orchestration | Customer |
 | 5 | {e.g. Are control tables (`&ETLS_CONTROLTABLE`, GROUP_1..6) static reference data or runtime-populated?} | {Affects whether they're seeded or pipeline-built} | Conversion | Customer |
 
+{Append the CLI's behavior_open_questions.md here, unchanged}
+
 ### Missing / Unverified Inputs
 
 | Input | Type | Status | Action Needed |
@@ -247,7 +250,7 @@ one cross-file dependency, one external-DB reference, the most business-critical
 # Part 7 — Recommendations & Next Steps
 
 1. **{Migration approach}** — {e.g. phased by dependency cluster given fan-in funnel}.
-2. **{Risk posture}** — {e.g. de-risked: 0 Tier-3, 0 statistical modeling, 0 LOW-confidence}.
+2. **{Risk posture}** — {e.g. de-risked: 0 Tier-3, 0 statistical modeling, 0 external DB dependencies}.
 3. **{Unblock first}** — {e.g. ingest the N external source tables before pilot}.
 
 ### Pilot File Suggestions (representative mix)

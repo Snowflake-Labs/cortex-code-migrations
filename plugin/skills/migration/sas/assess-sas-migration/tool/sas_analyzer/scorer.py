@@ -1,6 +1,7 @@
 import math
 from typing import List, Dict
 from .parser import SASScript, SASBlock, BlockType
+from .behavior import behavior_score, risk_level
 from .constants import (
     BOILERPLATE_INDICATORS,
     TIER3_STAT_PROCS,
@@ -84,7 +85,10 @@ class ComplexityScorer:
         feature_score = self._calculate_feature_score(business_blocks, is_boilerplate)
         structure_score = self._calculate_structure_score(script, is_boilerplate)
 
-        overall_score = base_score + feature_score + structure_score
+        # Behavior risk (row-order / tie dependence, non-reproducible values, suspected SAS
+        # defects): capped, see references/behavior-risk-rules.md.
+        behavior = behavior_score(script.behavior_findings)
+        overall_score = base_score + feature_score + structure_score + behavior
         complexity_level = self._get_complexity_level(overall_score)
         volume_level = self._get_volume_level(script.total_lines)
 
@@ -95,6 +99,8 @@ class ComplexityScorer:
             'base_score': base_score,
             'feature_score': feature_score,
             'structure_score': structure_score,
+            'behavior_score': behavior,
+            'behavior_risk': risk_level(script.behavior_findings),
             'is_boilerplate': is_boilerplate,
             'business_block_count': len(business_blocks),
         }

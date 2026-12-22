@@ -1,6 +1,6 @@
 ---
 name: assessment
-description: Use when assessing a SnowConvert migration workload, finding its business use cases, writing size-based deployment waves, identifying exclusions or risks, estimating effort, analyzing Dynamic SQL or ETL, reviewing SQL Server, Teradata, or Redshift discovery data, or mapping Data Lineage.
+description: Use when assessing a SnowConvert migration workload, finding its business use cases, writing size-based deployment waves, identifying exclusions or risks, estimating effort, analyzing Dynamic SQL or ETL, reviewing SQL Server, Teradata, Redshift, or Vertica discovery data, or mapping Data Lineage.
 version: 0.1.0
 license: Proprietary. See License-Skills for complete terms
 ---
@@ -22,7 +22,8 @@ output paths; resolve them from the project.
 
 Discovery is the exception: it reads query-log files conversion does not
 produce—SQL Server Extended Events (`.xel`) or a Teradata DBQL metrics export
-(`.csv`), or a Redshift `SYS_QUERY_HISTORY` metrics export (`.csv`). Step 4
+(`.csv`), a Redshift `SYS_QUERY_HISTORY` metrics export (`.csv`), or a Vertica
+`v_monitor.query_requests` metrics export (`.csv`). Step 4
 offers skip, existing files, or dialect-specific collection SQL. Never copy
 those inputs into the project.
 
@@ -122,7 +123,7 @@ Resolve without prompting:
 | Project | `project_dir` containing `.scai/` and `registry/` |
 | SnowConvert reports | First directory that contains the needed conversion files: `<project_dir>/.scai/reports/SnowConvert/`, then `<project_dir>/reports/SnowConvert/`, then `<project_dir>/Reports/SnowConvert/`. Stop at the first hit. A leftover older folder can be stale if `.scai` already has the files. |
 | Dynamic SQL issues | newest `Issues.*.csv` |
-| ETL inputs (SSIS or Informatica) | the registry's `etl` units, plus the newest `ETL.Elements.*.csv` and `ETL.Issues.*.csv` when present |
+| ETL inputs (SSIS, Informatica or DataStage) | the registry's `etl` units, plus the newest `ETL.Elements.*.csv` and `ETL.Issues.*.csv` when present |
 | Power BI templates | `<project_dir>/source/BI/PowerBI/**/*.pbit` |
 | Assessment output | `<project_dir>/assessment/` |
 
@@ -141,9 +142,11 @@ comma-separated token list **and** `assessment_conversion_issues` is `yes` or
 `no`, **do not wait**: those are the scope and Conversion Issues answers.
 Continue to Step 4. If only `assessment_options` is set, ask just the
 Conversion Issues yes/no below with one `ask_user_question` call and persist it
-to `assessment_conversion_issues` before Step 4. Data Lineage always runs;
-Power BI enrichment uses the templates registration already staged without
-another yes/no.
+to `assessment_conversion_issues` before Step 4. That answer holds for one
+assessment: once its report finishes, `configure()` stops returning it, so the
+next assessment asks again, while a run resumed before its report keeps it.
+Data Lineage always runs; Power BI enrichment uses the templates registration
+already staged without another yes/no.
 
 Otherwise use one `ask_user_question` call for three questions, in this order:
 the multi-select scope question, the Conversion Issues yes/no, and the report
@@ -153,7 +156,7 @@ name (default from `metadata_tools.py --show-assessment-name`):
 Business use cases, size-based waves of about 100–200 objects, standard
 analyses (including Dynamic SQL generate), lineage, and the report always run.
 What else do you want? Select all that apply:
-- Discovery (SQL Server, Teradata, or Redshift only)
+- Discovery (SQL Server, Teradata, Redshift, or Vertica only)
 - None of these
 ```
 
@@ -214,9 +217,9 @@ step is **four steps**:
 
 The project's one ETL platform gets one `scai assessment etl generate`, run by
 the parent in the CLI fan-out with `--review-mode generate-only`. Do not dispatch
-SSIS or Informatica review batches or an AI summary during assessment. If the
-user later asks AIM to analyze packages or workflows, ask all / some / one first
-(etl-assessment / informatica-assessment on-demand AI analysis), then review in
+SSIS, Informatica or DataStage review batches or an AI summary during assessment. If the
+user later asks AIM to analyze packages, workflows or jobs, ask all / some / one first
+(etl-assessment / informatica-assessment / datastage-assessment on-demand AI analysis), then review in
 batches of at most 10, one after another, never side by side.
 Business use cases wait for generate too.
 
@@ -341,6 +344,11 @@ JSON it printed exists and is non-empty. That run writes no AI summary; the
 report builds its own from generate JSON. Do not fail the row for workflows
 still without AI analysis.
 
+The datastage-assessment row comes from the parent DataStage generate
+(subagent-dispatch.md § DataStage) in the same way: `ok` when that command
+exited 0 and the JSON it printed exists and is non-empty. Do not fail it for
+jobs still without AI analysis.
+
 Create a `results` table in this order:
 
 1. business-use-cases
@@ -352,7 +360,8 @@ Create a `results` table in this order:
 7. workload-insights
 8. etl-assessment
 9. informatica-assessment
-10. data-lineage
+10. datastage-assessment
+11. data-lineage
 
 Synthesize skipped rows for excluded/inapplicable analyses.
 
@@ -387,7 +396,8 @@ scai assessment report \
   --plugin-version "<plugin_version>" \
   --project-dir "<project_dir>" \
   [--ssis-json "<path>" when etl-assessment is ok, or failed only on pending packages] \
-  [--informatica-json "<path `scai assessment etl generate` printed>" when informatica-assessment is ok]
+  [--informatica-json "<path `scai assessment etl generate` printed>" when informatica-assessment is ok] \
+  [--datastage-json "<path `scai assessment etl generate` printed>" when datastage-assessment is ok]
 ```
 
 Do not pass `--output` on the common path. The CLI writes
@@ -397,7 +407,7 @@ sidecars in that folder), `assessment/assessment-report.zip`, and
 the index beside it. It needs Chrome, Edge, or Chromium. If the PDF cannot be
 rendered, the HTML is still written and the command fails.
 
-Always pass `--project-dir` and successful SSIS/Informatica outputs explicitly.
+Always pass `--project-dir` and successful SSIS/Informatica/DataStage outputs explicitly.
 Pass `--plugin-version` so the report names the plugin build; leave it out only
 when `VERSION` cannot be read.
 Other standard artifacts are auto-discovered. Do not write custom HTML. Record
@@ -507,6 +517,7 @@ Then perform On Completion. Do not stop after generating artifacts.
 | Discovery | `workload-insights/SKILL.md` after input collection |
 | SSIS | `etl-assessment/SKILL.md` |
 | Informatica | `informatica-assessment/SKILL.md` |
+| DataStage | `datastage-assessment/SKILL.md` |
 | Data Lineage / Power BI | `data-lineage/SKILL.md` after input collection |
 
 Data Migration & Validation and Testing readiness are registry-derived report
@@ -554,7 +565,7 @@ Present the closing message with:
   coverage counts deployable objects (no schemas, databases or missing
   references). Never quote two of these as if they were the same total;
 - summary table: Register, Convert, ETL conversion, Business use cases,
-  Object exclusion, Dynamic SQL, SSIS/Informatica, Missing objects;
+  Object exclusion, Dynamic SQL, SSIS/Informatica/DataStage, Missing objects;
 - 2–4 triggered findings only (staging ≥30%, unresolved external references,
   conversion friction, ETL risk, circular dependencies);
 - the Step 7 HTML export path;

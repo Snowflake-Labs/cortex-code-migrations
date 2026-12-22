@@ -20,6 +20,18 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 
+def _json_for_script(value) -> str:
+    """JSON safe to embed in an inline ``<script>``: no ``</script>``, ``<!--`` or line separators from the data."""
+    return (
+        json.dumps(value)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 class InformaticaDagService:
     """Service for generating interactive DAG visualizations for Informatica."""
 
@@ -238,7 +250,7 @@ class InformaticaDagService:
         node_metadata = node_metadata or {}
 
         # Serialize metadata for JS
-        metadata_json = json.dumps(node_metadata)
+        metadata_json = _json_for_script(node_metadata)
         cy_elements = []
         for node in nodes:
             node_id = node["id"]
@@ -272,7 +284,7 @@ class InformaticaDagService:
                 }
             )
 
-        elements_json = json.dumps(cy_elements)
+        elements_json = _json_for_script(cy_elements)
 
         # Header gradient based on type
         header_gradient = (
@@ -738,10 +750,14 @@ class InformaticaDagService:
     }});
 
     // Info panel logic
+    function escapeHtml(value) {{
+      return String(value).replace(/[&<>"']/g, ch => ({{'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}}[ch]));
+    }}
+
     function showInfoPanel(node) {{
       const id = node.id();
-      const subtype = node.data('subtype') || 'Unknown';
-      const status = node.data('status') || 'Unknown';
+      const subtype = escapeHtml(node.data('subtype') || 'Unknown');
+      const status = escapeHtml(node.data('status') || 'Unknown');
       const meta = nodeMetadata[id] || {{}};
       const panel = document.getElementById('info-panel');
       const body = document.getElementById('info-body');
@@ -797,7 +813,7 @@ class InformaticaDagService:
         html += `
           <div class="info-row">
             <div class="info-label">SQL Query</div>
-            <div class="info-sql">${{truncSql}}</div>
+            <div class="info-sql">${{escapeHtml(truncSql)}}</div>
           </div>
         `;
       }}
@@ -807,21 +823,21 @@ class InformaticaDagService:
       const postSql = meta.post_sql || '';
       if (preSql) {{
         const t = preSql.length > 150 ? preSql.substring(0, 150) + '...' : preSql;
-        html += `<div class="info-row"><div class="info-label">Pre SQL</div><div class="info-sql">${{t}}</div></div>`;
+        html += `<div class="info-row"><div class="info-label">Pre SQL</div><div class="info-sql">${{escapeHtml(t)}}</div></div>`;
       }}
       if (postSql) {{
         const t = postSql.length > 150 ? postSql.substring(0, 150) + '...' : postSql;
-        html += `<div class="info-row"><div class="info-label">Post SQL</div><div class="info-sql">${{t}}</div></div>`;
+        html += `<div class="info-row"><div class="info-label">Post SQL</div><div class="info-sql">${{escapeHtml(t)}}</div></div>`;
       }}
 
       // Source Filter / User Defined Join
       const sourceFilter = meta.source_filter || '';
       const userJoin = meta.user_defined_join || '';
       if (sourceFilter) {{
-        html += `<div class="info-row"><div class="info-label">Source Filter</div><div class="info-sql">${{sourceFilter}}</div></div>`;
+        html += `<div class="info-row"><div class="info-label">Source Filter</div><div class="info-sql">${{escapeHtml(sourceFilter)}}</div></div>`;
       }}
       if (userJoin) {{
-        html += `<div class="info-row"><div class="info-label">User Defined Join</div><div class="info-sql">${{userJoin}}</div></div>`;
+        html += `<div class="info-row"><div class="info-label">User Defined Join</div><div class="info-sql">${{escapeHtml(userJoin)}}</div></div>`;
       }}
 
       // Expressions (show max 4 for compact tooltip)
@@ -829,7 +845,7 @@ class InformaticaDagService:
       if (expressions.length > 0) {{
         const exprItems = expressions.slice(0, 4).map(e => {{
           const expr = e.expression.length > 60 ? e.expression.substring(0, 60) + '...' : e.expression;
-          return `<li><span class="info-expr-name">${{e.name}}</span> = ${{expr}}</li>`;
+          return `<li><span class="info-expr-name">${{escapeHtml(e.name)}}</span> = ${{escapeHtml(expr)}}</li>`;
         }}).join('');
         const moreNote = expressions.length > 4 ? `<li style="color:#94a3b8;font-style:italic">... and ${{expressions.length - 4}} more</li>` : '';
         html += `

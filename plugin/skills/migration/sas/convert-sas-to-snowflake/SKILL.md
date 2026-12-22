@@ -211,8 +211,11 @@ JSON. Locations and columns are resolved in the pipeline's Registry step.
 `<output_dir>/`, `<source_dir>/`, `<source_dir>/assessment_output/`,
 `<output_dir>/../assessment_output/`, then a depth-≤2 glob; valid only with `metadata.generated_at`
 and `files[]`. If found, take per-file blocks, tiers, `block_ranges` (line spans for `-- SAS:` anchors) and the dependency graph from it (`stale: true`
-if older than the newest source file). If none, classify per `../references/block-tiering-spec.md`
-and record `assessment.consumed: false`.
+if older than the newest source file). If none, run
+`python3 ../assess-sas-migration/tool/assess_sas.py <source_dir> --output <output_dir>/assessment_output --format json`
+(local, seconds) and use that (if it fails, classify per `../references/block-tiering-spec.md` and
+record `assessment.consumed: false`). Keep each block's `behavior_findings` (rule, line, severity,
+directive) for Step 5 -- pass a block only its own findings, never the whole list.
 
 Build the dependency map: tables each block creates and reads, macro variables set (`CALL SYMPUT`,
 `%LET`, `INTO :var`) and where consumed, inter-block edges, and repeated macro invocations by
@@ -224,7 +227,7 @@ assessment was consumed, reconcile per file (`blocks`, `primary_tier`, `tier_dis
 mismatches are informational (`assessment.reconciliation`).
 
 **Confidence:** LOW = nested macros, `%INCLUDE` with a dynamic path, external LIBNAME; MEDIUM =
-INTCK/INTNX, NOTSORTED; HIGH = everything else.
+INTCK/INTNX, NOTSORTED, a HIGH or `DEF_*` behavior finding; HIGH = everything else.
 
 Write `conversion_state.json` (all files `classified`, tier, block count, `dependencies.creates/reads`,
 `assessment`) before Step 4.
@@ -237,6 +240,7 @@ Write `conversion_state.json` (all files `classified`, tier, block count, `depen
 | 1 | PROC SQL | SQL | 10-25 | staging_data | source_table | Direct SQL mapping |
 | 3 | DATA step | Stored Proc | 47-80 | flagged | summary | RETAIN + FIRST./LAST. |
 **Dependencies:** Block 3 depends on Block 2 (summary).
+**Behavior:** L27 DEF_MISSED_RETAIN (HIGH) -- reproduced as SAS runs it; asked in the report.
 ```
 Add the assessment reconciliation table when one was consumed (file, assessment blocks/tier,
 conversion blocks/tier, match).
@@ -253,6 +257,8 @@ T1 reports permission errors. Record reclassifications in state before Step 5.
 - **Tier 2:** variable binding per `common-patterns.md`; CTEs and window functions inside; named
   exceptions only; `SELECT INTO :var`; cross-block variables via `EXECUTE IMMEDIATE 'SET ...'`.
 - **Tier 3:** SCOS notebook for those blocks only (`references/pyspark-fallback.md`).
+- **Behavior findings:** apply each finding's directive and tag the block (conversion-rules.md,
+  Row Order and Suspected Defects).
 - **Every block:** a `-- SAS: <file>:L<a>-L<b>` anchor; every column derivation and branch; the SAS
   output table count; every `CALL SYMPUT/SYMPUTX`; PROC FORMAT as CASE (simple) or a lookup table
   (ranges); vendor passthrough stripped to Snowflake SQL; `%INCLUDE` without source → CALL to a
@@ -268,14 +274,16 @@ Mark each file `converted` in state as its `.sql` is written.
 ### Step 6: Self-Check (mechanical checks are a tool; judgement checks are yours)
 
 ```bash
-python3 tool/sql_check.py all --dir <output_dir> --sas-dir <source_dir> --tables <output_dir>/tables.json
+python3 tool/sql_check.py all --dir <output_dir> --sas-dir <source_dir> --tables <output_dir>/tables.json \
+  --assessment <assessment.json>
 ```
 Fix every `error` and resolve every `warn` (Gate 0 of the pipeline). It covers: comment-delimiter
 desync, `EXECUTE IMMEDIATE ... INTO`, non-literal EXCEPTION messages, `HEADER` inside
 `FILE_FORMAT`, `f(*)` outside a SELECT list, unquoted procedure bodies, XLSX via COPY, bare temp
 tables before `USE`, session variables a procedure needs at create time, casts without type
 evidence, cross-file qualifier mismatches, CALL arity, stubs shadowing real procedures, sub-flows
-nothing calls, and per-anchor join type / DISTINCT / anti-join drift.
+nothing calls, and per-anchor join type / DISTINCT / anti-join drift, ordered windows / LIMIT that
+can tie, and behavior findings whose block carries no tag.
 
 Then check what no tool can:
 1. No unresolved SAS macro variables (`&var`, `&&var`) and no `:var` in scripting control flow

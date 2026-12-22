@@ -53,14 +53,20 @@ For each distinct pair, write a Problem Description that names the construct in 
 
 Do not leave `<!-- ewi-skill:agent-must-fill -->`. Do not write a Recommended Fix.
 
-Write `<project_dir>/artifacts/assessment/conversion-issues/updates.json`:
+Entries go in `<project_dir>/artifacts/assessment/conversion-issues/updates.json`:
 
 ```json
 [{ "code": "SSC-EWI-0040", "description": "THE 'SET XACT_ABORT' CLAUSE IS NOT SUPPORTED IN SNOWFLAKE",
    "problem_description": "..." }]
 ```
 
-When `updates.json` already exists, keep its entries and research only the rows whose `problem_description` is still empty.
+Work in batches of at most 20 pairs. One reply that drafts every pair can pass the model's output-token limit and be cut off before anything is saved. When `updates.json` already exists, keep its entries and research only the rows whose `problem_description` is still empty. For each batch:
+
+1. Take the next 20 or fewer summary rows whose `problem_description` is empty.
+2. Save only that batch. When `updates.json` does not exist yet, create it with the batch's entries. Otherwise edit it to append the batch's entries to the array, with a comma after the previous last entry, so the file stays one valid JSON array. Do not rewrite the earlier entries.
+3. Run the command in section 3 (Regenerate), then read `conversion-issues.json` again for the rows still empty.
+
+Repeat until no summary row is empty. When the command fails because `updates.json` could not be read or an entry did not match a row, fix that entry in `updates.json` and run it again. That is not an `error` to return.
 
 ## 3. Regenerate
 
@@ -68,7 +74,7 @@ When `updates.json` already exists, keep its entries and research only the rows 
 scai assessment conversion-issues --updates artifacts/assessment/conversion-issues/updates.json
 ```
 
-Run this after writing `updates.json`, before the HTML report. Then read `conversion-issues.json` again. Every summary row must have a non-empty `problem_description`. If any field is empty, fill it and regenerate. Do not return `ok` while any summary field is empty. The parent does not upload the ZIP. The report shows the ZIP path and the Share issues link.
+Run this after each batch, before the HTML report. Each run applies every entry in `updates.json`, so the rows saved by earlier batches stay filled. After the last batch, every summary row must have a non-empty `problem_description`. If any field is empty, fill it in another batch and regenerate. Do not return `ok` while any summary field is empty. The parent does not upload the ZIP. The report shows the ZIP path and the Share issues link.
 
 ## Return
 

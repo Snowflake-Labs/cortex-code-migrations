@@ -30,6 +30,8 @@ Render the `objects` returned by Step 1 as a numbered list with id, name, object
 
 If `total_available` exceeds the number of returned `objects`, tell the user how many ready objects exist in total and that they can ask for a numeric `limit` (e.g. "show me 20") to view more.
 
+With no `objects` and `status: "stalled"`, the wave is not finished: open claims hide the objects in `excluded_objects`. Name them and their `held_by` holders, and do not call the wave complete.
+
 If the response carries `clean_tables_at_deploy` (N > 0), add one more option after the list: **Bulk-deploy N clean tables**. Those are unclaimed tables ready at `deploy` that converted with no EWI/OOS issue. Picking it is the user's pick, so go to [Bulk deploy](#bulk-deploy) instead of Step 3.
 
 Then, unless the user already gave a pick (above), offer concrete picker options and **wait for the user's response.** Example render:

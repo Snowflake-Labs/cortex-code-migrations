@@ -105,6 +105,23 @@ Flag every block that meets any of these criteria:
 
 ---
 
+### Section 2b: Behavior & Determinism
+
+From the assessment's `behavior_findings` and the tags in the SQL. List every MEDIUM/HIGH finding
+and every suspected SAS defect; LOW ones only as a count.
+
+```markdown
+## Behavior & Determinism
+
+| File:Line | Rule | What SAS does | Converted as (tag) | Validation |
+|---|---|---|---|---|
+| job.sas:7 | ORD_NODUPKEY | keeps the first row per key in input order | `-- ORDER:` keys=acct_id,_SRC_ROW | tie-probe 3 tied groups; PASS |
+| job.sas:27 | DEF_MISSED_RETAIN | `txn_count` is missing after the first row (not retained) | `-- SAS_DEFECT_SUSPECTED:` reproduced | PASS (matches SAS) |
+| job.sas:67 | NR_RANDOM | RANUNI stream | `-- NONREPRODUCIBLE: r, sample_flag` | columns ignored |
+
+**Customer questions:** one line per suspected defect -- intended, or fix after migration?
+```
+
 ### Section 3: Testing Results
 
 Report results from validation testing (if performed). Flag all failures.
@@ -134,7 +151,7 @@ Report results from validation testing (if performed). Flag all failures.
 
 | File | Failure | Root Cause | Recommended Fix |
 |------|---------|-----------|-----------------|
-| transform.sql | Row count mismatch (5 vs 7) | SAS MERGE BY id produced 1:1 match; SQL JOIN produced 1:many | Add QUALIFY ROW_NUMBER() = 1 to deduplicate JOIN result |
+| transform.sql | Row count mismatch (5 vs 7) | SAS MERGE BY id pairs rows by position within the key; SQL JOIN produced 1:many | Join on (id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY _SRC_ROW)) as SAS pairs them |
 
 ### Test Data and Validation Artifact Map
 
@@ -483,7 +500,7 @@ Consolidate ALL items that need human attention, pulled from all other sections:
 | 3 | extract.sas | 3 | %INCLUDE 'missing.sas' stub; source unavailable | P1 | Obtain source file; replace stub with actual logic |
 | 4 | transform.sql | - | Test FAILED: row count mismatch (MERGE → JOIN) | P1 | Fix JOIN to match SAS MERGE semantics |
 | 5 | load.sas | 4 | Oracle passthrough SQL converted; verify function mappings | P2 | Test DECODE→CASE, NVL→COALESCE, TO_DATE format strings |
-| 6 | transform.sas | 3 | Many-to-many MERGE warning | P2 | Verify with production data; add QUALIFY if needed |
+| 6 | transform.sas | 3 | Many-to-many MERGE warning | P2 | Pair rows by position within the key (ORD_MERGE_M2M directive); verify with production data |
 | 7 | report.sas | 2 | INTNX alignment=S; verify date boundaries | P3 | Compare sample dates between SAS and Snowflake |
 
 ### Priority Guide

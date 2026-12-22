@@ -118,6 +118,17 @@ validation DEW configs do not yet emit `ssl_mode` for Redshift (follow-up to SNO
 
 **Note:** IAM authentication is preferred for security.
 
+## Minimum Grants for Code Extraction
+
+`scai code extract` only reads the catalog. It lists databases from `pg_database`, schemas from `svv_all_schemas`, tables from `information_schema.tables`, views from `pg_views`, materialized views from `svv_mv_info`, and procedures and functions from `pg_proc_info`. It then reads each DDL with `SHOW TABLE`, `SHOW VIEW` and `SHOW PROCEDURE`, and builds functions, constraints and comments from `pg_catalog` (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_description`, `pg_proc_info`). It connects to each database it extracts. `information_schema.tables` lists only tables the user owns or has a privilege on, and a `SHOW` of `<schema>.<object>` needs `USAGE` on its schema. So in each database to extract, for each schema:
+
+```sql
+GRANT USAGE ON SCHEMA <schema> TO <user>;
+GRANT SELECT ON ALL TABLES IN SCHEMA <schema> TO <user>;   -- without it, its tables are not listed
+```
+
+A superuser, or the objects' owner, needs neither. Testing and data migration need more: see [testing-framework-perms.md](../../../migrate-objects/references/testing-framework-perms.md).
+
 ## Troubleshooting
 
 ### Connection Timeout

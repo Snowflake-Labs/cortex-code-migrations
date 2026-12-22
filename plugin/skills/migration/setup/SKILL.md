@@ -182,7 +182,7 @@ means `migration/dbt/setup.md`, a sibling of `setup/`.
 | Task id                          | How the agent handles it                                          |
 |----------------------------------|-------------------------------------------------------------------|
 | `validateEmptyDir`               | sub-skill: `setup/validate-empty-dir.md`                          |
-| `confirmProjectDir`              | sub-skill: `setup/confirm-project-dir.md`                         |
+| `confirmProjectDir`              | sub-skill: `setup/confirm-project-dir.md` — also asks the project name (`project_name`, used by `scai init -n`) |
 | `detectDbt`                      | router — auto-routes a detected dbt workload to `dbtSetup`, else the normal flow |
 | `dbtSetup`                       | sub-skill: `dbt/setup.md` (dbt path only — resolves dialect from profiles.yml, inits) |
 | `recommendSafeTools`             | inline prompt — arrives with the next two queued in `then_ask`     |
@@ -200,7 +200,7 @@ means `migration/dbt/setup.md`, a sibling of `setup/`.
 | `convertCode`                    | sub-skill: `convert/SKILL.md`                                     |
 | `dbtRepoint`                     | sub-skill: `dbt/SKILL.md` (dbt path only — agentic YAML/macro refinement after `--dbt`) |
 | `runAssessment`                  | sub-skill: `assessment/SKILL.md`                                  |
-| `chooseEtlFlow`                  | inline prompt (`next_prompt`) — asks whether a source system is available for two-sided testing of the ETL packages (yes = `validate`, no = `stabilize`); SSIS and Informatica PowerCenter only, DataStage is never asked and tests one-sided; writes `etl_flow=stabilize|validate`, then continues to `continueToMigration` |
+| `chooseEtlFlow`                  | inline prompt (`next_prompt`) — asks whether a source system is available for two-sided testing of the ETL packages (yes = `validate`, no = `stabilize`, or keep the default); SSIS and Informatica PowerCenter only, DataStage is never asked and tests one-sided; writes `etl_flow=stabilize|validate` (`default` is recorded as `stabilize`; use it rather than `skip` when told to keep the default), then continues to `continueToMigration` |
 | `continueToMigration`            | inline prompt (`next_prompt`) — continue into migration setup or stop at the assessment report; autonomous only |
 | `chooseRunMode`                  | inline prompt (`next_prompt`) — full migration run autonomously, full migration approved manually, or deploy & fix only (no source database); each answer carries its `then`. `deploy_only` is saved as `migration_scope: deploy_only` with manual run mode, and setup then ends after `configureSandboxProfile` |
 | `chooseAutonomousSubagentCount`  | inline prompt (`next_prompt`) — autonomous only; persist the project-wide concurrent sub-agent limit |
@@ -279,6 +279,7 @@ pending — do not invent completion from chat history.
 | 1 | postgresql-connection | `../connection/postgresql-connection/SKILL.md` |
 | 1 | azure-synapse-connection | `../connection/azure-synapse-connection/SKILL.md` |
 | 1 | db2-connection | `../connection/db2-connection/SKILL.md` |
+| 1 | vertica-connection | `../connection/vertica-connection/SKILL.md` |
 | 1 | bigquery-connection | `../connection/bigquery-connection/SKILL.md` |
 | 1 | snowflake-connection (source and target for validation-only projects) | `../connection/snowflake-connection/SKILL.md` |
 | — | midway-entry (existing project with pre-converted code; SQL Server/Redshift only) | `./midway-entry.md` |

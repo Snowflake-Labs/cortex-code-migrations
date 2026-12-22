@@ -20,8 +20,8 @@ Assign every script to a wave using these rules, in priority order:
 2. **Isolate externally-blocked scripts.** Any script that reads an external DB source
    (Oracle/DB2/Teradata), a dynamic `%INCLUDE`, or an unverified control table that is not yet
    available in Snowflake goes into a later wave, gated on that source becoming available.
-3. **Sequence by tier, then confidence.** Within what remains, migrate Tier 1 before Tier 2 before
-   Tier 3, and HIGH-confidence before LOW-confidence — front-loading fast, automatable wins.
+3. **Sequence by tier, then complexity.** Within what remains, migrate Tier 1 before Tier 2 before
+   Tier 3, and lower complexity score first — front-loading fast, automatable wins.
 4. **Pilot first.** Carve a small representative slice out of the above into a Wave 0 pilot to
    validate the approach before bulk conversion.
 
@@ -48,7 +48,7 @@ For each script, derive four attributes and bucket accordingly:
 
 1. `cluster_id` — the connected sub-DAG it belongs to (from the dependency graph).
 2. `tier` — TIER_1 / TIER_2 / TIER_3.
-3. `confidence` — HIGH / MEDIUM / LOW.
+3. `complexity_score` — the file's score (lower first within a tier).
 4. `external_blocked` — true if it reads an external/unavailable source.
 
 Assignment:

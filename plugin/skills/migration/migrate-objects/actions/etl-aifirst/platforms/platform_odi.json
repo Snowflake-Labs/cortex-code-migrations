@@ -1,0 +1,1492 @@
+{
+  "platform": "odi",
+  "table_version": "odi.v1",
+  "_null_projection_is_degraded_comment": "Measured on a sample mapping export: the engine emitted a source model whose every column was `null AS <name>`. ai_fill treats such a model as degraded so the sidecar can replace it.",
+  "null_projection_is_degraded": true,
+  "_source_reads_table_columns_comment": "An ODI source component is a datastore: it states its table and attributes and never carries a query. Filters, joins and lookups are separate components. So the producer may read a NULL-projected source column from the table itself.",
+  "source_reads_table_columns": true,
+  "_unmapped_target_columns_are_null_comment": "An ODI target component lists every attribute of its datastore, and an attribute with no expression is legitimately unmapped (ODI inserts NULL for it). The engine's mart still projects it as sd.NAME, a column no input has, so the producer selects it as a typed NULL.",
+  "unmapped_target_columns_are_null": true,
+  "_sink_writes_from_producer_comment": "An ODI target's table and write mode are not sinks hop_write_deps.py can read. The producer states every target in sink_writes.json; the integrity gate's SINKS class and the CUR write edges read that instead.",
+  "sink_writes_from_producer": true,
+  "_comment": "Oracle Data Integrator 12c Smart Export (SunopsisExport XML). Written against MEASURED documents only: one production ODI 12c Smart Export (1 mapping, 3 components) for structure, and a TypeName census over a set of production exports for the kind vocabulary (16 component types). Every kind with no IR door is degraded, never mapped to a neighbouring class.",
+  "structure": {
+    "_comment": "NAMED_CHILD_TEXT_XML: values live in <Field name=X> text, containment is stated by ID fields on a flat Object list. See fieldtextdoc.py.",
+    "unsupported_body_max_chars": 4000,
+    "schema_map": {
+      "_comment": "ODI's export names a datastore by model code (MODEL.DATASTORE); the physical schema is in Topology, which the export does not carry. The user states it in a JSON object beside the document, keyed by model code, which registration copies with it. schema_map.py lists the model codes it still needs.",
+      "file_suffix": ".schemas.json",
+      "qualified_name_attr": "odi_datastore"
+    },
+    "document_model": {
+      "kind": "NAMED_CHILD_TEXT_XML",
+      "record_tag": "Object",
+      "field_tag": "Field",
+      "field_key_attr": "name",
+      "null_literals": [
+        "null"
+      ],
+      "retag_from_attr": "class",
+      "_dereference_comment": "One-hop copies of stated values. A datastore component names its datastore only through IMapRef; an attribute names its datatype only through IDataMapRef; an attribute's mapping expression is the SnpMapExpr whose IOwnerMapAttr names it.",
+      "dereference": [
+        {
+          "on_tag": "SnpMapComp",
+          "via_attr": "IMapRef",
+          "target_tag": "SnpMapRef",
+          "target_key_attr": "IMapRef",
+          "copy_attr": "QualifiedName",
+          "onto_attr": "odi_datastore"
+        },
+        {
+          "on_tag": "SnpMapAttr",
+          "via_attr": "IDataMapRef",
+          "target_tag": "SnpMapRef",
+          "target_key_attr": "IMapRef",
+          "copy_attr": "QualifiedName",
+          "onto_attr": "odi_datatype"
+        },
+        {
+          "on_tag": "SnpMapAttr",
+          "via_attr": "IMapAttr",
+          "target_tag": "SnpMapExpr",
+          "target_key_attr": "IOwnerMapAttr",
+          "copy_attr": "Txt",
+          "onto_attr": "odi_expression",
+          "optional": true,
+          "_optional_comment": "An attribute with no mapping expression is legitimate (MEASURED on production exports: 15 such attributes on one, 400 on another). On a SET component the attribute states one expression per input branch; the reader then fills nothing and reports it as ambiguous, and the degraded SET carries every branch in its source text."
+        },
+        {
+          "on_tag": "SnpMapProp",
+          "via_attr": "IPhyNode",
+          "target_tag": "SnpPhyNode",
+          "target_key_attr": "IPhyNode",
+          "copy_attr": "IMapComp",
+          "onto_attr": "IMapComp",
+          "optional": true,
+          "_comment": "A physical node's property group (KM_PROCEDURE_OPTIONS, IS_DEFAULT_TARGET_KM) states only IPhyNode. The physical node states the logical component it implements in IMapComp. Copying it lets the existing SnpMapProp-by-IMapComp reparent rule nest the group under that component, where the component's fact rules can read it. Optional: a physical node with no logical component (staging, execution-unit nodes) is legitimate and fills nothing."
+        },
+        {
+          "on_tag": "SnpMapProp",
+          "via_attr": "IPhyNode",
+          "target_tag": "SnpPhyNode",
+          "target_key_attr": "IPhyNode",
+          "copy_attr": "NodeType",
+          "onto_attr": "odi_phy_node_type",
+          "optional": true,
+          "_comment": "A physical node states NodeType: B for the node that holds the integration KM (the target, TRG_1), A for an access point (SRC_AP, whose options belong to the loading KM). A target component can have one group on its B node (TRUNCATE_TARGET_TABLE=true) and one on its A node (no truncate); counting the access-point group as a disagreement dropped the truncate. Copied onto the group so the child_any group_xpath can leave access-point groups out. Optional: a group on no physical node carries no type and is kept."
+        },
+        {
+          "on_tag": "SnpPhyNode",
+          "via_attr": "ITgtCompKm",
+          "target_tag": "SnpMapRef",
+          "target_key_attr": "IMapRef",
+          "copy_attr": "QualifiedName",
+          "onto_attr": "odi_ikm_ref",
+          "optional": true,
+          "_comment": "A physical node names the integration KM of its target component by ITgtCompKm, and that ID is an IMapRef. MEASURED on sample_m_emp_salary.xml: ITgtCompKm 43 is the SnpMapRef whose QualifiedName is PRJ_ODI_SAMPLE.IKM Oracle Control Append, the project that holds the KM and then its name. The SnpTrt of a global KM is not in a project export, so the name is the only fact the node gives. Optional: a node with no target KM (ITgtCompKm null: the FILTER and EMPLOYEES nodes) fills nothing."
+        },
+        {
+          "on_tag": "SnpMapProp",
+          "via_attr": "IPropXrefValue",
+          "target_tag": "SnpMapRef",
+          "target_key_attr": "IMapRef",
+          "copy_attr": "QualifiedName",
+          "onto_attr": "odi_xref_name",
+          "optional": true,
+          "_comment": "A reference-valued component property (PropType R) names the object it refers to by IPropXrefValue, and that ID is an IMapRef. For example, a target's UPDATE_KEY property has an IPropXrefValue that is the SnpMapRef whose QualifiedName names the key.DIM_A_PK (model, datastore, key). The key's columns are not in a project export (no SnpKey records); the producer reads them from the target table's DDL. Optional: a property with no reference (PropType B, S) fills nothing."
+        },
+        {
+          "on_tag": "SnpMapExprRef",
+          "via_attr": "IRefMapAttr",
+          "target_tag": "SnpMapAttr",
+          "target_key_attr": "IMapAttr",
+          "copy_attr": "Name",
+          "onto_attr": "odi_ref_name",
+          "optional": true,
+          "_comment": "An expression reference states the attribute it reads by ID (IRefMapAttr) and as text (RefText EMPLOYEES.FIRST_NAME). The ID is the lineage; the referenced attribute's own Name is the field name, copied so the reference can be read as a port. Optional: a reference to a variable or sequence names no attribute."
+        },
+        {
+          "on_tag": "SnpMapExprRef",
+          "via_attr": "IRefMapAttr",
+          "target_tag": "SnpMapAttr",
+          "target_key_attr": "IMapAttr",
+          "copy_attr": "odi_datatype",
+          "onto_attr": "odi_ref_datatype",
+          "optional": true,
+          "_comment": "The referenced attribute's odi_datatype, so a received column carries the type its declaring component states. Listed after the odi_datatype rule, which fills the value this one may copy. Optional: Scale is stated only for numeric types."
+        },
+        {
+          "on_tag": "SnpMapExprRef",
+          "via_attr": "IRefMapAttr",
+          "target_tag": "SnpMapAttr",
+          "target_key_attr": "IMapAttr",
+          "copy_attr": "Length",
+          "onto_attr": "odi_ref_length",
+          "optional": true,
+          "_comment": "The referenced attribute's Length, so a received column carries the type its declaring component states. Listed after the odi_datatype rule, which fills the value this one may copy. Optional: Scale is stated only for numeric types."
+        },
+        {
+          "on_tag": "SnpMapExprRef",
+          "via_attr": "IRefMapAttr",
+          "target_tag": "SnpMapAttr",
+          "target_key_attr": "IMapAttr",
+          "copy_attr": "Scale",
+          "onto_attr": "odi_ref_scale",
+          "optional": true,
+          "_comment": "The referenced attribute's Scale, so a received column carries the type its declaring component states. Listed after the odi_datatype rule, which fills the value this one may copy. Optional: Scale is stated only for numeric types."
+        }
+      ],
+      "_expression_text_sources_comment": "A source datastore's columns are not in a project export; an export states them only as SnpMapExprRef on the expressions that read them. When columns are auto-mapped by name, the source datastore can declare no attribute and the document hold no SnpMapExprRef, while every target SnpMapExpr text states its column as <SOURCE>.<COLUMN>. fieldtextdoc._derive_source_columns declares that column on the source's output connector point and adds the reference, only for an expression with no reference, text exactly <COMPONENT>.<COLUMN>, and a datastore component of that name that declares no attribute. Reported by the derived_source_columns issue; no type is copied and no expression is written.",
+      "expression_text_sources": [
+        {
+          "expr_tag": "SnpMapExpr",
+          "expr_key_attr": "IMapExpr",
+          "expr_owner_attr": "IOwnerMapAttr",
+          "text_attr": "Txt",
+          "text_pattern": "^\\s*([A-Za-z_][A-Za-z0-9_$#]*)\\.([A-Za-z_][A-Za-z0-9_$#]*)\\s*$",
+          "ref_tag": "SnpMapExprRef",
+          "ref_key_attr": "IMapExprRef",
+          "ref_owner_attr": "IOwnerMapExpr",
+          "ref_attr_attr": "IRefMapAttr",
+          "ref_text_attr": "RefText",
+          "comp_tag": "SnpMapComp",
+          "comp_key_attr": "IMapComp",
+          "comp_name_attr": "Name",
+          "comp_mapping_attr": "IOwnerMapping",
+          "comp_type_attr": "TypeName",
+          "comp_type": "DATASTORE",
+          "cp_tag": "SnpMapCp",
+          "cp_key_attr": "IMapCp",
+          "cp_owner_attr": "IOwnerMapComp",
+          "cp_direction_attr": "Direction",
+          "cp_direction": "O",
+          "attr_tag": "SnpMapAttr",
+          "attr_key_attr": "IMapAttr",
+          "attr_owner_attr": "IOwnerMapCp",
+          "attr_name_attr": "Name",
+          "attr_sort_attr": "SortPos"
+        }
+      ],
+      "_edge_marks_comment": "ODI states no direction on a component. A DATASTORE is a source or a target only by which connector point a SnpMapConn touches (MEASURED: both datastores in the structure export declare INPUT1 and OUTPUT1). The names of the connections leaving / entering each component are written onto it for the PIN_DIRECTION role rule.",
+      "edge_marks": [
+        {
+          "edge_tag": "SnpMapConn",
+          "from_attr": "IStartMapCp",
+          "to_attr": "IEndMapCp",
+          "label_attr": "Name",
+          "endpoint_tag": "SnpMapCp",
+          "endpoint_key_attr": "IMapCp",
+          "endpoint_owner_attr": "IOwnerMapComp",
+          "owner_tag": "SnpMapComp",
+          "owner_key_attr": "IMapComp",
+          "out_attr": "odi_out_conns",
+          "in_attr": "odi_in_conns",
+          "separator": " "
+        }
+      ],
+      "_reparent_comment": "Declared ownership, in table order; the first rule that resolves claims the child. SnpMapProp states its owner in ONE of IMapComp / IMapAttr / IMapCp / IMapping (MEASURED on the structure export: 1 / 17 / 0 / 2; SPLITTER_CONDITION is owned by a connector point in another production export). A SnpMapProp owned only by IPhyNode / IExecUnit / IDeploySpec is PHYSICAL design and deliberately stays at the top, where odi-physical-mapping-props excludes it. Package steps, procedure lines and options are reparented so that excluding a package's or procedure's payload is a subtree rule.",
+      "reparent": [
+        {
+          "child_tag": "SnpFolder",
+          "via_attr": "ParIFolder",
+          "parent_tag": "SnpFolder",
+          "parent_key_attr": "IFolder"
+        },
+        {
+          "child_tag": "SnpFolder",
+          "via_attr": "IProject",
+          "parent_tag": "SnpProject",
+          "parent_key_attr": "IProject"
+        },
+        {
+          "child_tag": "SnpMapping",
+          "via_attr": "IFolder",
+          "parent_tag": "SnpFolder",
+          "parent_key_attr": "IFolder"
+        },
+        {
+          "child_tag": "SnpMapComp",
+          "via_attr": "IOwnerMapping",
+          "parent_tag": "SnpMapping",
+          "parent_key_attr": "IMapping"
+        },
+        {
+          "child_tag": "SnpMapConn",
+          "via_attr": "IOwnerMapping",
+          "parent_tag": "SnpMapping",
+          "parent_key_attr": "IMapping"
+        },
+        {
+          "child_tag": "SnpMapRef",
+          "via_attr": "IOwnerMapping",
+          "parent_tag": "SnpMapping",
+          "parent_key_attr": "IMapping"
+        },
+        {
+          "child_tag": "SnpMapCp",
+          "via_attr": "IOwnerMapComp",
+          "parent_tag": "SnpMapComp",
+          "parent_key_attr": "IMapComp"
+        },
+        {
+          "child_tag": "SnpMapAttr",
+          "via_attr": "IOwnerMapCp",
+          "parent_tag": "SnpMapCp",
+          "parent_key_attr": "IMapCp"
+        },
+        {
+          "child_tag": "SnpMapProp",
+          "via_attr": "IMapComp",
+          "parent_tag": "SnpMapComp",
+          "parent_key_attr": "IMapComp"
+        },
+        {
+          "child_tag": "SnpMapProp",
+          "via_attr": "IMapAttr",
+          "parent_tag": "SnpMapAttr",
+          "parent_key_attr": "IMapAttr"
+        },
+        {
+          "child_tag": "SnpMapProp",
+          "via_attr": "IMapCp",
+          "parent_tag": "SnpMapCp",
+          "parent_key_attr": "IMapCp"
+        },
+        {
+          "child_tag": "SnpMapProp",
+          "via_attr": "IMapping",
+          "parent_tag": "SnpMapping",
+          "parent_key_attr": "IMapping"
+        },
+        {
+          "child_tag": "SnpMapProp",
+          "via_attr": "IMapPropParent",
+          "parent_tag": "SnpMapProp",
+          "parent_key_attr": "IMapProp",
+          "_comment": "A knowledge-module option value (TRUNCATE=true) is its own SnpMapProp naming its group in IMapPropParent. MEASURED on sample_m_emp_salary.xml: only options that differ from the KM default are written (TRUNCATE, FLOW_CONTROL of 20 IKM options). Tried after the owner rules, so a property that also names a component, attribute, connector point or mapping keeps that owner."
+        },
+        {
+          "child_tag": "SnpMapExpr",
+          "via_attr": "IOwnerMapAttr",
+          "parent_tag": "SnpMapAttr",
+          "parent_key_attr": "IMapAttr"
+        },
+        {
+          "child_tag": "SnpMapExpr",
+          "via_attr": "IOwnerMapProp",
+          "parent_tag": "SnpMapProp",
+          "parent_key_attr": "IMapProp"
+        },
+        {
+          "child_tag": "SnpMcConstraint",
+          "via_attr": "IMapComp",
+          "parent_tag": "SnpMapComp",
+          "parent_key_attr": "IMapComp"
+        },
+        {
+          "child_tag": "SnpMapExprRef",
+          "via_attr": "IOwnerMapExpr",
+          "parent_tag": "SnpMapExpr",
+          "parent_key_attr": "IMapExpr"
+        },
+        {
+          "child_tag": "SnpStep",
+          "via_attr": "IPackage",
+          "parent_tag": "SnpPackage",
+          "parent_key_attr": "IPackage"
+        },
+        {
+          "child_tag": "SnpUserExit",
+          "via_attr": "ITrt",
+          "parent_tag": "SnpTrt",
+          "parent_key_attr": "ITrt"
+        },
+        {
+          "child_tag": "SnpLineTrt",
+          "via_attr": "ITrt",
+          "parent_tag": "SnpTrt",
+          "parent_key_attr": "ITrt"
+        },
+        {
+          "child_tag": "SnpLineTrtUe",
+          "via_attr": "ILineTrt",
+          "parent_tag": "SnpLineTrt",
+          "parent_key_attr": "ILineTrt"
+        },
+        {
+          "child_tag": "SnpPackage",
+          "via_attr": "IFolder",
+          "parent_tag": "SnpFolder",
+          "parent_key_attr": "IFolder"
+        },
+        {
+          "child_tag": "SnpTrt",
+          "via_attr": "IFolder",
+          "parent_tag": "SnpFolder",
+          "parent_key_attr": "IFolder"
+        },
+        {
+          "child_tag": "SnpMapRefPp",
+          "via_attr": "IOwnerExprRef",
+          "parent_tag": "SnpMapExprRef",
+          "parent_key_attr": "IMapExprRef"
+        },
+        {
+          "child_tag": "SnpUfuncImpl",
+          "via_attr": "IUfunc",
+          "parent_tag": "SnpUfunc",
+          "parent_key_attr": "IUfunc"
+        },
+        {
+          "child_tag": "SnpUfuncTechno",
+          "via_attr": "IUfuncImpl",
+          "parent_tag": "SnpUfuncImpl",
+          "parent_key_attr": "IUfuncImpl"
+        }
+      ],
+      "keep_field_elements": false,
+      "_keep_field_elements_comment": "false: lifted <Field> nodes are dropped after their value is set on the Object. MEASURED on the largest production export: 144k of 153k nodes are Fields, and the framework spends memory per node. Citations keep the exact Field line; source_text slices the Object line range, which contains the Fields. Emitted IR is unchanged (verified on that export).",
+      "encoding_aliases": {
+        "UTF8": "UTF-8"
+      },
+      "_encoding_aliases_comment": "ODI writes encoding=\"UTF8\". expat does not know that name and falls back to a single-byte map, so every multi-byte character fails to parse. MEASURED: 5 production exports all failed at their first non-ASCII character without this alias.",
+      "ancestor_paths": [
+        {
+          "on_tag": "SnpMapping",
+          "onto_attr": "odi_path",
+          "separator": "/",
+          "name_attrs": {
+            "SnpFolder": "FolderName",
+            "SnpMapping": "Name",
+            "SnpPackage": "PackName",
+            "SnpTrt": "TrtName"
+          }
+        },
+        {
+          "on_tag": "SnpPackage",
+          "onto_attr": "odi_path",
+          "separator": "/",
+          "name_attrs": {
+            "SnpFolder": "FolderName",
+            "SnpMapping": "Name",
+            "SnpPackage": "PackName",
+            "SnpTrt": "TrtName"
+          },
+          "prefix": "package:"
+        },
+        {
+          "on_tag": "SnpTrt",
+          "onto_attr": "odi_path",
+          "separator": "/",
+          "name_attrs": {
+            "SnpFolder": "FolderName",
+            "SnpMapping": "Name",
+            "SnpPackage": "PackName",
+            "SnpTrt": "TrtName"
+          },
+          "prefix": "treatment:"
+        }
+      ],
+      "_ancestor_paths_comment": "A mapping's identity is its folder path plus its name. ODI mapping names are unique only within a folder, and folders nest by ParIFolder. MEASURED: a production export holds the same mapping name in a folder and in its copy; scoping by the bare name lost 1,633, 69, 15 and 6 elements on four production exports. Packages and procedures get the same path: MEASURED, one export holds two same-named packages in different folders. A project-level KM states no folder, so its path is its name. Packages and treatments carry a type prefix: MEASURED, an export has a mapping and a procedure both at the same folder/name, which ODI permits across object types. Mappings carry none, so component keys stay folder/mapping\\COMPONENT.",
+      "_child_order_comment": "Run after reparenting. A connector point's attributes are put in their SortPos order, which is the column order of the datastore ODI creates and loads (MEASURED on a sample mapping export run on ODI 12c: the target's SortPos order equals the loaded table's columns; file order does not). A connector point whose SortPos values are missing or repeated keeps file order and is reported.",
+      "child_order": [
+        {
+          "parent_tag": "SnpMapCp",
+          "child_tag": "SnpMapAttr",
+          "sort_attr": "SortPos"
+        }
+      ],
+      "_owner_copy_comment": "Run after the dereferences. A target component names its physical node nowhere: the node names the component (IMapComp). The KM name read onto the node by odi_ikm_ref is copied onto the component as odi_ikm, where ikm_write_strategies reads it. Access-point nodes (NodeType A) carry the loading KM, not the integration KM, and are left out. A component whose nodes state different KMs is left unset and raised as an ETL.Issues row (detector ikm_write_strategy).",
+      "owner_copy": [
+        {
+          "from_tag": "SnpPhyNode",
+          "owner_attr": "IMapComp",
+          "owner_tag": "SnpMapComp",
+          "owner_key_attr": "IMapComp",
+          "copy_attr": "odi_ikm_ref",
+          "onto_attr": "odi_ikm",
+          "skip_when": {"attr": "NodeType", "values": ["A"]}
+        }
+      ],
+      "_child_collect_comment": "Run after child_any. ODI's per-attribute Key checkbox is a SnpMapProp KEY_INDICATOR=true owned by the attribute (IMapAttr, reparented under it). When the target states no UPDATE_KEY, the flagged target attributes are the update key an IKM Incremental Update / Update merges on. For example, an IKM Oracle Update target with no UPDATE_KEY flags its key attributes this way. Collected in attribute order onto the component as odi_key_indicator_columns.",
+      "child_collect": [
+        {
+          "on_tag": "SnpMapComp",
+          "item_xpath": "SnpMapCp/SnpMapAttr",
+          "flag_xpath": "SnpMapProp",
+          "name_attr": "Name",
+          "names": ["KEY_INDICATOR"],
+          "value_attr": "PropValue",
+          "values": ["true"],
+          "collect_attr": "Name",
+          "separator": ",",
+          "onto_attr": "odi_key_indicator_columns"
+        },
+        {
+          "on_tag": "SnpMapComp",
+          "item_xpath": "SnpMapCp/SnpMapAttr",
+          "flag_xpath": "SnpMapProp",
+          "name_attr": "Name",
+          "names": ["INSERT_INDICATOR"],
+          "value_attr": "PropValue",
+          "values": ["false"],
+          "collect_attr": "Name",
+          "separator": ",",
+          "onto_attr": "odi_non_insert_columns",
+          "_comment": "ODI's per-attribute Insert checkbox, cleared: a SnpMapProp INSERT_INDICATOR=false owned by the target attribute. The IKM's INSERT lists only the insertable attributes, so a cleared attribute is not written (NULL, or the column default). The property is stated only when cleared; the default is insert. An IKM Oracle Insert target can clear every attribute, or the table's PRIMARY KEY column among them; ODI then inserts no row. Collected in attribute order as odi_non_insert_columns."
+        }
+      ],
+      "_child_any_comment": "Run after reparenting. A target replaces its table when its IKM option group states TRUNCATE=true or DELETE_ALL=true: both empty the table before the insert. MEASURED across production SnpMapProp values: DELETE_ALL=true 51, TRUNCATE=true 11, TRUNCATE=false 2. Not stated means the KM default, and MEASURED: all 5 IKMs seen (Oracle/SQL Control Append, Oracle/SQL Incremental Update, SQL Delete) default both to false (SnpUserExit ShortValue 0), so an unset flag is append. Groups on an access-point physical node (NodeType A) are not read: they carry the loading KM's options. A component whose remaining groups disagree is left unset and raised as an ETL.Issues row (detector dropped_option_groups_disagree). TRUNCATE_TARGET_TABLE is the same switch on IKM SQL Insert (MEASURED on a sample project), whose default is also false.",
+      "child_any": [
+        {
+          "on_tag": "SnpMapComp",
+          "group_xpath": "SnpMapProp[@Name='KM_PROCEDURE_OPTIONS']",
+          "item_xpath": "SnpMapProp",
+          "name_attr": "Name",
+          "names": [
+            "TRUNCATE",
+            "TRUNCATE_TARGET_TABLE",
+            "DELETE_ALL"
+          ],
+          "value_attr": "PropValue",
+          "values": [
+            "true"
+          ],
+          "skip_group_when": {"attr": "odi_phy_node_type", "values": ["A"]},
+          "onto_attr": "odi_replace_target",
+          "value": "true"
+        }
+      ]
+    },
+    "_key_scope_comment": "Keys are scoped by the owning mapping's FOLDER PATH (document_model.ancestor_paths), not its bare name: component names repeat across mappings, and mapping names repeat across folders.",
+    "key_scope": {
+      "tag": "SnpMapping",
+      "key_attr": "odi_path",
+      "separator": "\\"
+    },
+    "detail_max_chars": 120,
+    "attr_where_template": null,
+    "container": {
+      "xpath": ".//SnpMapping",
+      "name_attr": "Name"
+    },
+    "levels": [
+      {
+        "_comment": "THE MAPPING ITSELF. Swept so that components have an enclosing element to be qualified by (naming_policy.qualify_with_container): component names repeat across mappings (MEASURED: a production export has a JOIN in two different mappings). Same treatment as the Hop pipeline and the DataStage DSJOB. ODI states no kind for it, so the kind is asserted by the table.",
+        "name": "mapping",
+        "elements": ".//SnpMapping",
+        "key_attr": "odi_path",
+        "kind_attr": null,
+        "kind_literal": "mapping",
+        "role_attr": null,
+        "display_name_attr": "odi_path",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "MAPPING COMPONENTS. TypeName is the component type; ODI states no direction, so role is DERIVED from the connections touching the component (document_model.edge_marks).",
+        "name": "components",
+        "elements": ".//SnpMapping/SnpMapComp",
+        "key_attr": "Name",
+        "kind_attr": "TypeName",
+        "role_attr": null,
+        "role_from": {
+          "kind": "PIN_DIRECTION",
+          "input_list_attr": "odi_in_conns",
+          "output_list_attr": "odi_out_conns",
+          "roles": {
+            "OUT_ONLY": "SOURCE",
+            "IN_ONLY": "TARGET",
+            "BOTH": "TRANSFORMATION",
+            "NEITHER": "ISOLATED"
+          }
+        },
+        "display_name_attr": "Name",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "PACKAGES. Orchestration: an ordered set of steps (mappings, procedures, variables, tools) with ok/ko branches. Identified so every package is a NotSupported element with a citable location rather than an unknown object. MEASURED: 9 across 6 files.",
+        "name": "package",
+        "elements": ".//SnpPackage",
+        "key_attr": "odi_path",
+        "kind_attr": null,
+        "kind_literal": "package",
+        "role_attr": null,
+        "display_name_attr": "odi_path",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "PROCEDURES AND PROJECT KNOWLEDGE MODULES. Both are SnpTrt; TrtType states which (MEASURED over production exports: U 170, KL 12, KI 5, KJ 3, KC 2). Classified by that stated field rather than by whether KmTechno is present: MEASURED, an 'IKM SQL Control Append' (TrtType KI) states no KmTechno and was an unknown object under the earlier presence test.",
+        "name": "treatment",
+        "elements": ".//SnpTrt",
+        "key_attr": "odi_path",
+        "kind_attr": "TrtType",
+        "role_attr": null,
+        "display_name_attr": "odi_path",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "PROJECT VARIABLES. Refresh query and default value; referenced as #VAR in expressions. MEASURED: 2.",
+        "name": "variable",
+        "elements": ".//SnpVar",
+        "key_attr": "VarName",
+        "kind_attr": null,
+        "kind_literal": "variable",
+        "role_attr": null,
+        "display_name_attr": "VarName",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "PROJECT SEQUENCES. Surrogate-key generators referenced as #SEQ_NEXTVAL. MEASURED: 1 in a production export (a project sequence backed by a DB sequence).",
+        "name": "sequence",
+        "elements": ".//SnpSequence",
+        "key_attr": "SeqName",
+        "kind_attr": null,
+        "kind_literal": "sequence",
+        "role_attr": null,
+        "display_name_attr": "SeqName",
+        "flag_attrs": {}
+      },
+      {
+        "_comment": "USER FUNCTIONS. A project-scoped function an expression can call by name (seen in a production export), with one implementation per technology (SnpUfuncImpl / SnpUfuncTechno). Identified so a call to it in a translated expression is traceable to a NotSupported element rather than to nothing.",
+        "name": "user_function",
+        "elements": ".//SnpUfunc",
+        "key_attr": "UfuncName",
+        "kind_attr": null,
+        "kind_literal": "user_function",
+        "role_attr": null,
+        "display_name_attr": "UfuncName",
+        "flag_attrs": {}
+      }
+    ],
+    "census": {
+      "identity_attrs": [
+        "Name",
+        "TypeName",
+        "class",
+        "QualifiedName",
+        "Txt",
+        "ProjectName"
+      ],
+      "exclusions": [
+        {
+          "id": "odi-export-root",
+          "kind": "QUERY",
+          "match": ".",
+          "excludes": "the SunopsisExport document root",
+          "why": "Export envelope. Its Objects are classified separately."
+        },
+        {
+          "id": "odi-export-admin",
+          "kind": "QUERY",
+          "match": "./Admin",
+          "excludes": "repository version stamp",
+          "why": "Export metadata, not a flow element."
+        },
+        {
+          "id": "odi-export-encryption",
+          "kind": "QUERY",
+          "match": "./Encryption",
+          "excludes": "export cipher parameters",
+          "why": "Export metadata. containsCipherText=false on the measured exports."
+        },
+        {
+          "id": "odi-export-summary",
+          "kind": "QUERY",
+          "match": "./DwgExportSummary",
+          "subtree": true,
+          "excludes": "export object counts",
+          "why": "Export metadata."
+        },
+        {
+          "id": "odi-fk-xref",
+          "kind": "QUERY",
+          "match": "./SnpFKXRef",
+          "subtree": true,
+          "excludes": "cross-reference resolution records",
+          "why": "Resolve IDs of objects OUTSIDE the export (models, contexts) for import. Not flow elements. NAMED LIMITATION: the source/target datastore definitions (columns, model, logical schema) are NOT in a project export at all; only the names reach the IR."
+        },
+        {
+          "id": "odi-import-rep",
+          "kind": "QUERY",
+          "match": "./SnpImportRep",
+          "subtree": true,
+          "excludes": "import repository stamp",
+          "why": "Export metadata."
+        },
+        {
+          "id": "odi-project-envelope",
+          "kind": "QUERY",
+          "match": ".//SnpProject",
+          "excludes": "the project record",
+          "why": "Envelope. Its folder and mappings are children. NOT subtree."
+        },
+        {
+          "id": "odi-folder-envelope",
+          "kind": "QUERY",
+          "match": ".//SnpFolder",
+          "excludes": "the folder record",
+          "why": "Envelope. NOT subtree."
+        },
+        {
+          "id": "odi-envelope-fields",
+          "kind": "QUERY",
+          "match": ".//Field",
+          "excludes": "Field records of envelope objects",
+          "why": "Every Field is projected onto its Object by the front-end; the Field itself is payload. Component Fields are also under odi-component-payload; this rule covers the envelopes."
+        },
+        {
+          "id": "odi-project-states",
+          "kind": "QUERY",
+          "match": "./SnpGrpState",
+          "subtree": true,
+          "excludes": "project marker groups",
+          "why": "Studio markers (Priorities, Progress, Memo). Not executed."
+        },
+        {
+          "id": "odi-project-state-values",
+          "kind": "QUERY",
+          "match": "./SnpState2",
+          "subtree": true,
+          "excludes": "project marker values",
+          "why": "Studio markers. Not executed."
+        },
+        {
+          "id": "odi-object-state",
+          "kind": "QUERY",
+          "match": "./SnpObjState",
+          "subtree": true,
+          "excludes": "markers applied to objects",
+          "why": "Studio markers. Not executed."
+        },
+        {
+          "id": "odi-text-header",
+          "kind": "QUERY",
+          "match": "./SnpTxtHeader",
+          "subtree": true,
+          "excludes": "memo text bodies",
+          "why": "Descriptions attached through markers. Documentation only."
+        },
+        {
+          "id": "odi-orig-text",
+          "kind": "QUERY",
+          "match": "./SnpOrigTxt",
+          "subtree": true,
+          "excludes": "memo text origin",
+          "why": "Documentation only."
+        },
+        {
+          "id": "odi-mapping-refs",
+          "kind": "QUERY",
+          "match": ".//SnpMapping/SnpMapRef",
+          "subtree": true,
+          "excludes": "mapping reference records (datastore, column, datatype refs)",
+          "why": "Read by dereference into odi_datastore / odi_datatype on the referencing record. Not elements."
+        },
+        {
+          "id": "odi-mapping-props",
+          "kind": "QUERY",
+          "match": ".//SnpMapping/SnpMapProp",
+          "subtree": true,
+          "excludes": "mapping-level properties",
+          "why": "MEASURED: XMLDiagramSettings (canvas layout XMI) and TARGET_LOAD_ORDER. NAMED LIMITATION: TARGET_LOAD_ORDER matters for multi-target mappings and is not read; the measured structure export has one target."
+        },
+        {
+          "id": "odi-connections-are-edges",
+          "kind": "EDGE_RECORD",
+          "excludes": "SnpMapConn records already read as edges",
+          "why": "structure.edge_levels reads SnpMapConn; those are edges, not elements."
+        },
+        {
+          "id": "odi-component-payload",
+          "kind": "QUERY",
+          "match": ".//SnpMapComp/*",
+          "subtree": true,
+          "excludes": "connector points, attributes, properties, expressions and Fields of a component",
+          "why": "The component is the element; its descendants are its ports and payload. Read through def sites and fact rules."
+        },
+        {
+          "id": "odi-physical-deploy-spec",
+          "kind": "QUERY",
+          "match": "./SnpDeploySpec",
+          "subtree": true,
+          "excludes": "physical design (deployment specification)",
+          "why": "Part of the physical design. The load strategy's replace decision is READ: each target's IKM option group is nested under its component (dereference IPhyNode -> IMapComp) and TRUNCATE/DELETE_ALL promote into TruncateTarget. The IKM's name is read (ITgtCompKm) and classified by ikm_write_strategies. The update key a target states (UPDATE_KEY) is read by name into UpdateKey; its columns are not in a project export and are resolved by the producer against the target table's DDL. A key the DDL does not name, or a merge, update or delete writer that states none, is reported, never invented."
+        },
+        {
+          "id": "odi-physical-exec-unit-groups",
+          "kind": "QUERY",
+          "match": "./SnpExecUnitGrp",
+          "subtree": true,
+          "excludes": "physical execution unit groups",
+          "why": "NAMED LIMITATION. Part of the physical design; see odi-physical-deploy-spec."
+        },
+        {
+          "id": "odi-physical-exec-units",
+          "kind": "QUERY",
+          "match": "./SnpExecUnit",
+          "subtree": true,
+          "excludes": "physical execution units",
+          "why": "NAMED LIMITATION. Part of the physical design; names the logical schema each unit runs on."
+        },
+        {
+          "id": "odi-physical-nodes",
+          "kind": "QUERY",
+          "match": "./SnpPhyNode",
+          "subtree": true,
+          "excludes": "physical nodes",
+          "why": "Physical counterpart of each component, with its LKM/IKM/CKM. Read only as the hop from a property group to its component (IMapComp); the node record itself carries no IR fact. The KM a target node uses is read (ITgtCompKm, see document_model.dereference and owner_copy)."
+        },
+        {
+          "id": "odi-physical-expressions",
+          "kind": "QUERY",
+          "match": "./SnpPhyExpr",
+          "subtree": true,
+          "excludes": "physical expression placements",
+          "why": "Where each logical expression executes (source, staging or target). The expression itself is read from the logical SnpMapExpr."
+        },
+        {
+          "id": "odi-physical-mapping-props",
+          "kind": "QUERY",
+          "match": "./SnpMapProp",
+          "subtree": true,
+          "excludes": "physical-design properties",
+          "why": "Properties owned by an execution unit or deployment spec only (KM_PROCEDURE_OPTIONS of an execution unit, END_MAPPING_CMD). A physical node's groups are nested under their component and counted as component payload; logical properties are reparented and never reach this rule."
+        },
+        {
+          "id": "odi-expression-refs",
+          "kind": "QUERY",
+          "match": ".//SnpMapExprRef",
+          "subtree": true,
+          "excludes": "parsed references of an expression",
+          "why": "ODI's own parse of an expression's column references (RefText VIEW_A.COL_A). Derivable from the expression text, which is what the IR carries."
+        },
+        {
+          "id": "odi-scenarios",
+          "kind": "QUERY",
+          "match": "./SnpScen",
+          "subtree": true,
+          "excludes": "generated scenarios",
+          "why": "A scenario is the COMPILED form of a mapping or package. Migrating the source and its compiled copy would migrate the same logic twice."
+        },
+        {
+          "id": "odi-scenario-steps",
+          "kind": "QUERY",
+          "match": "./SnpScenStep",
+          "subtree": true,
+          "excludes": "scenario steps",
+          "why": "Compiled form; see odi-scenarios."
+        },
+        {
+          "id": "odi-scenario-tasks",
+          "kind": "QUERY",
+          "match": "./SnpScenTask",
+          "subtree": true,
+          "excludes": "scenario tasks",
+          "why": "Compiled form; see odi-scenarios."
+        },
+        {
+          "id": "odi-scenario-variables",
+          "kind": "QUERY",
+          "match": "./SnpVarScen",
+          "subtree": true,
+          "excludes": "scenario variable values",
+          "why": "Compiled form; see odi-scenarios."
+        },
+        {
+          "id": "odi-schedules",
+          "kind": "QUERY",
+          "match": "./SnpPlanAgent",
+          "subtree": true,
+          "excludes": "agent schedules",
+          "why": "NAMED LIMITATION. When a scenario runs (SType, SHour, SMinute). Scheduling is an orchestration concern the IR does not carry."
+        },
+        {
+          "id": "odi-run-history-sessions",
+          "kind": "QUERY",
+          "match": "./SnpScenReport",
+          "subtree": true,
+          "excludes": "session run history",
+          "why": "Execution log (row counts, durations). Not code. MEASURED as the largest record class in 7 files."
+        },
+        {
+          "id": "odi-run-history-steps",
+          "kind": "QUERY",
+          "match": "./SnpStepReport",
+          "subtree": true,
+          "excludes": "step run history",
+          "why": "Execution log; see odi-run-history-sessions."
+        },
+        {
+          "id": "odi-exported-text",
+          "kind": "QUERY",
+          "match": "./SnpExpTxtHeader",
+          "subtree": true,
+          "excludes": "exported description text",
+          "why": "Documentation only."
+        },
+        {
+          "id": "odi-referenced-objects",
+          "kind": "QUERY",
+          "match": "./SnpReferencedObject",
+          "subtree": true,
+          "excludes": "referenced-object stubs",
+          "why": "Import-resolution stubs naming objects by key. Not flow elements."
+        },
+        {
+          "id": "odi-package-payload",
+          "kind": "QUERY",
+          "match": ".//SnpPackage/*",
+          "subtree": true,
+          "excludes": "steps and fields of a package",
+          "why": "The package is the element; its steps are payload carried in its source text."
+        },
+        {
+          "id": "odi-procedure-payload",
+          "kind": "QUERY",
+          "match": ".//SnpTrt/*",
+          "subtree": true,
+          "excludes": "lines, options and fields of a procedure or knowledge module",
+          "why": "The procedure or KM is the element; its command lines are payload carried in its source text."
+        },
+        {
+          "id": "odi-variable-payload",
+          "kind": "QUERY",
+          "match": ".//SnpVar/*",
+          "subtree": true,
+          "excludes": "fields of a variable",
+          "why": "Payload of the variable element."
+        },
+        {
+          "id": "odi-sequence-payload",
+          "kind": "QUERY",
+          "match": ".//SnpSequence/*",
+          "subtree": true,
+          "excludes": "fields of a sequence",
+          "why": "Payload of the sequence element."
+        },
+        {
+          "id": "odi-expression-ref-parts",
+          "kind": "QUERY",
+          "match": "./SnpMapRefPp",
+          "subtree": true,
+          "excludes": "unowned expression-reference parts",
+          "why": "Parts of SnpMapExprRef (connector point and position of each reference). Normally reparented under their SnpMapExprRef and excluded with it; this catches any whose owner is not in the export."
+        },
+        {
+          "id": "odi-scenario-sequences",
+          "kind": "QUERY",
+          "match": "./SnpSeqScen",
+          "subtree": true,
+          "excludes": "scenario copies of sequences",
+          "why": "Compiled form; see odi-scenarios. The source sequence is identified by the sequence level."
+        },
+        {
+          "id": "odi-user-function-payload",
+          "kind": "QUERY",
+          "match": ".//SnpUfunc/*",
+          "subtree": true,
+          "excludes": "implementations and fields of a user function",
+          "why": "Payload of the user_function element."
+        }
+      ]
+    },
+    "load_order": null,
+    "_ref_attrs_comment": "Connector point IDs. A SnpMapConn names two SnpMapCp; each resolves to its owning component by the ordinary ancestor walk once the front-end has reparented the points under their components.",
+    "ref_attrs": [
+      "IMapCp"
+    ],
+    "lineage": {
+      "_comment": "ODI column identity. Every attribute DECLARES its IMapAttr; every reference in a component attribute's mapping expression (SnpMapExprRef) names the attribute it reads in IRefMapAttr. MEASURED on sample_m_emp_salary.xml: EMP_SALARY_TGT.FULL_NAME references EMPLOYEES.FIRST_NAME and EMPLOYEES.LAST_NAME. A FILTER declares no attributes of its own, so a field edge runs from the attribute's declaring component (the source) to the referencing one (the target), across the filter.",
+      "reference_attr": "IRefMapAttr",
+      "referencing_porttypes": [
+        "INPUT"
+      ]
+    },
+    "edge_levels": [
+      {
+        "_comment": "CONNECTIONS. A third record naming both endpoints by connector-point ID. Name (EMPLOYEES.OUTPUT1_TO_FILTER.INPUT1) is generated by ODI from the endpoints, so it is not used as a label.",
+        "name": "connections",
+        "xpath": ".//SnpMapping/SnpMapConn",
+        "endpoint_kind": "PORT_REF",
+        "from_attr": "IStartMapCp",
+        "to_attr": "IEndMapCp",
+        "label_attr": null
+      }
+    ],
+    "default_def_site": "SELF",
+    "def_sites": {},
+    "self_def_site": {
+      "_comment": "Component attributes. An attribute is owned by a connector point; on a TARGET datastore the attribute's SnpMapExpr is the mapping expression (MEASURED: EMP_SALARY_TGT.EMPLOYEE_ID <- EMPLOYEES.EMPLOYEE_ID). A SOURCE datastore's columns are NOT in a project export (they live in the model), so a source declares none and column_propagation fills them from downstream references.",
+      "port_sites": [
+        {
+          "id": "odi_map_attr",
+          "xpath": "./SnpMapCp/SnpMapAttr",
+          "porttype": "OUTPUT",
+          "name_attr": "Name",
+          "datatype_attr": "odi_datatype",
+          "precision_attrs": [
+            "Length"
+          ],
+          "scale_attrs": [
+            "Scale"
+          ],
+          "default_attr": null,
+          "expression": {
+            "from": "ATTR",
+            "attr": "odi_expression"
+          },
+          "lineage_attr": "IMapAttr",
+          "lineage_role": "DECLARE"
+        },
+        {
+          "id": "odi_expression_ref",
+          "xpath": "./SnpMapCp/SnpMapAttr/SnpMapExpr/SnpMapExprRef",
+          "porttype": "INPUT",
+          "name_attr": "odi_ref_name",
+          "datatype_attr": "odi_ref_datatype",
+          "precision_attrs": [
+            "odi_ref_length"
+          ],
+          "scale_attrs": [
+            "odi_ref_scale"
+          ],
+          "default_attr": null,
+          "expression": null,
+          "lineage_attr": "IRefMapAttr",
+          "_comment": "The columns a component's mapping expressions read. Not a declared column of the component: an INPUT port is how the framework names a column received from upstream, and this is the only place ODI states one."
+        }
+      ],
+      "group_site": null,
+      "attr_site": {
+        "value_from": "SELF_ATTRS"
+      }
+    },
+    "self_def_sites": {}
+  },
+  "kind_dispatch": {
+    "mapping": {
+      "ir_kind": null,
+      "role": "UNIT_OF_WORK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "LEFT NULL DELIBERATELY. The mapping is the unit of work, a container of components with no connection of its own, so nothing is lost by leaving it out of the graph. Same reasoning as the Hop pipeline and DSJOB."
+    },
+    "DATASTORE": {
+      "ir_kind_by_role": {
+        "SOURCE": "SourceQualifier",
+        "TARGET": "TargetTransformation",
+        "TRANSFORMATION": "TargetTransformation",
+        "ISOLATED": null
+      },
+      "ir_kind": null,
+      "role": null,
+      "supported": true,
+      "def_site": "SELF",
+      "element_fields": {
+        "TableName": {
+          "rule": "odi_datastore_name",
+          "required": true,
+          "transform": "UNQUALIFIED_TAIL"
+        },
+        "SchemaName": {
+          "rule": "odi_datastore_name",
+          "required": false,
+          "transform": "QUALIFIER_VIA_SCHEMA_MAP"
+        },
+        "TruncateTarget": {
+          "rule": "odi_ikm_replace_target",
+          "required": false
+        },
+        "IkmName": {
+          "rule": "odi_ikm_name",
+          "required": false
+        },
+        "UpdateKey": {
+          "rule": "odi_update_key",
+          "required": false,
+          "transform": "UNQUALIFIED_TAIL"
+        },
+        "KeyIndicatorColumns": {
+          "rule": "odi_key_indicator_columns",
+          "required": false
+        },
+        "NonInsertColumns": {
+          "rule": "odi_non_insert_columns",
+          "required": false
+        }
+      },
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "A datastore with both an inbound and an outbound connection is a staged intermediate (written, then read on). The IR has no write-then-read node, so it degrades rather than being split into a target and a source the document does not declare.",
+      "note": "The only kind in ODI whose direction is not its type. TableName is the datastore part of the SnpMapRef QualifiedName (MDL_ODI_SRC.EMPLOYEES -> EMPLOYEES); the model code before the dot is an ODI model, not a Snowflake schema, and is kept as the odi_datastore_qualified fact. TruncateTarget is the IKM's replace decision (TRUNCATE or DELETE_ALL true, see document_model.child_any): true makes the producer replace the table, absent means append, which is the default of every IKM measured."
+    },
+    "FILTER": {
+      "ir_kind": "FilterTransformation",
+      "role": "TRANSFORMATION",
+      "supported": true,
+      "def_site": "SELF",
+      "element_fields": {
+        "FilterConditions": {
+          "rule": "odi_filter_condition",
+          "required": true
+        }
+      },
+      "degrade_to": "UnsupportedTransformation",
+      "note": "FILTER_CONDITION property's expression text, verbatim (e.g. EMPLOYEES.SALARY >= 5000). REQUIRED because FilterTranslator substitutes WHERE TRUE for an empty predicate. The text is ODI/Oracle SQL and passes through untranslated (see dialect)."
+    },
+    "EXPRESSION": {
+      "ir_kind": "ExpressionTransformation",
+      "role": "TRANSFORMATION",
+      "supported": true,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "note": "Each SnpMapAttr of the EXPRESSION component becomes an output column; its SnpMapExpr text is the column expression (odi_map_attr port site, expression from odi_expression). SnpMapExprRef gives the input columns it reads (odi_expression_ref). ExpressionTransformation needs no element fields (emit.py). To be measured on M_EMP_SALARY_EXPR."
+    },
+    "JOIN": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No join kind in the producer IR. Goes to the model, as Hop and Talend joins do."
+    },
+    "LOOKUP": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "element_fields": {
+        "NoMatchRows": {
+          "rule": "odi_lookup_no_match_rows",
+          "required": false
+        }
+      },
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No lookup kind in the producer IR. Goes to the model.",
+      "note": "NoMatchRows carries the lookup's NO_MATCH_ROWS property onto the degraded node. NO_ROW drops a driver row that matches no lookup row, so ai_fill writes the model-authored lookup's one LEFT [OUTER] JOIN as INNER JOIN."
+    },
+    "AGGREGATE": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No aggregate kind in the producer IR. Goes to the model."
+    },
+    "SET": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "Set operator (UNION/MINUS/INTERSECT). No set kind in the producer IR."
+    },
+    "DISTINCT": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No distinct kind in the producer IR."
+    },
+    "SUBQUERYFILTER": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "EXISTS/IN against a second input. FilterTransformation has one input, so mapping it would drop the subquery."
+    },
+    "SPLITTER": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "Multi-output router. No split kind in the producer IR."
+    },
+    "PIVOT": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No pivot kind in the producer IR."
+    },
+    "UNPIVOT": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "No unpivot kind in the producer IR."
+    },
+    "DATASET": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "Legacy 11g interface dataset carried into a 12c mapping. Not measured."
+    },
+    "FILE": {
+      "ir_kind": null,
+      "role": "SOURCE",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "File datastore. 3 occurrences across production exports, not measured; a file is not a relation, so SourceQualifier would state the wrong kind of source."
+    },
+    "INPUTSIGNATURE": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "Reusable-mapping input boundary. Not an operator; 1 occurrence across production exports."
+    },
+    "OUTPUTSIGNATURE": {
+      "ir_kind": null,
+      "role": "TRANSFORMATION",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": "UnsupportedTransformation",
+      "degrade_reason": "Reusable-mapping output boundary. Not an operator; 1 occurrence across production exports."
+    },
+    "package": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "Orchestration has no door in the producer IR, which is one root task plus one child task per mapping. Reported NotSupported; the package's steps are carried in its source text."
+    },
+    "variable": {
+      "ir_kind": null,
+      "role": "PARAMETER",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "No variable door is wired for ODI. The IR has a `variables` block, but no ODI rule fills it yet; reported NotSupported until one is measured."
+    },
+    "sequence": {
+      "ir_kind": null,
+      "role": "PARAMETER",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "No sequence door in the IR. A Snowflake SEQUENCE is the likely target; not emitted until measured."
+    },
+    "U": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "PROCEDURE. Free-form commands (SnpLineTrt) in the target technology's SQL or Jython, with no data-flow shape. Goes to the model with its command text; nothing structural to map."
+    },
+    "KL": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "LOADING KNOWLEDGE MODULE (LKM). A code template, not an operator; the dbt target replaces knowledge modules. A project-scoped KM is usually a customised copy, so it is surfaced for review rather than dropped."
+    },
+    "KI": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "INTEGRATION KNOWLEDGE MODULE (IKM). Decides the target load strategy (append, incremental update, SCD). A code template, not an operator; the dbt target replaces knowledge modules. A project-scoped KM is usually a customised copy, so it is surfaced for review rather than dropped."
+    },
+    "KC": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "CHECK KNOWLEDGE MODULE (CKM). Constraint checking and error tables. A code template, not an operator; the dbt target replaces knowledge modules. A project-scoped KM is usually a customised copy, so it is surfaced for review rather than dropped."
+    },
+    "KJ": {
+      "ir_kind": null,
+      "role": "TASK",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "JOURNALIZING KNOWLEDGE MODULE (JKM). Change data capture setup. A code template, not an operator; the dbt target replaces knowledge modules. A project-scoped KM is usually a customised copy, so it is surfaced for review rather than dropped."
+    },
+    "user_function": {
+      "ir_kind": null,
+      "role": "PARAMETER",
+      "supported": false,
+      "def_site": "SELF",
+      "degrade_to": null,
+      "degrade_reason": "No function door in the IR. An expression that calls a user function passes through untranslated; a Snowflake UDF is the likely target and needs the implementation text, which is in this element's source."
+    }
+  },
+  "role_to_node_type": {
+    "SOURCE": "source",
+    "TARGET": "target",
+    "TRANSFORMATION": "transformation",
+    "ISOLATED": "unknown",
+    "unmapped_role_node_type": "unknown",
+    "unmapped_role_reason": "Declared so an unmapped role is a recorded gap, not a KeyError.",
+    "UNIT_OF_WORK": "transformation",
+    "known_defect": "'UNIT_OF_WORK' has no node type of its own and is emitted as a transformation-typed node with a null $kind, the same known misrepresentation as Hop's pipeline and DataStage's JOB.",
+    "TASK": "unknown",
+    "PARAMETER": "unknown"
+  },
+  "naming_policy": {
+    "policy_id": "odi.modelname.v1",
+    "name_source": "SnpMapComp/Field[@name=Name]",
+    "name_from": "DISPLAY_NAME",
+    "element_name_from": "DISPLAY_NAME",
+    "lowercase": true,
+    "sanitize_identifier": {
+      "allowed_chars": "abcdefghijklmnopqrstuvwxyz0123456789_",
+      "allowed_leading_chars": "abcdefghijklmnopqrstuvwxyz_",
+      "replace_illegal_with": "_",
+      "leading_prefix": "m_"
+    },
+    "qualify_with_container": {
+      "separator": "__"
+    },
+    "qualify_reason": "MEASURED collision without it: a production export maps two mappings' JOIN components to one model name 'join', and emit() refuses the document. The scope is the enclosing SnpMapping, which key_scope already uses for element keys, so modelName agrees with the key."
+  },
+  "column_propagation": {
+    "mode": "FILL_WHEN_UNDECLARED",
+    "algorithm_id": "predecessor_column_propagation.v1",
+    "stop_at_kinds": [],
+    "stop_at_roles": [],
+    "accumulate_kinds": [
+      "EXPRESSION"
+    ],
+    "extend_input_columns": true,
+    "qualify_colliding_inputs": true
+  },
+  "port_policy": {
+    "_expressions_ignored_for_ir_kinds_comment": "A datastore that is a target in one mapping keeps its column mappings (LOAD_DATE = SYSDATE) when another mapping reads it as a source; ODI does not evaluate them on read, it selects the stored column. Kept, they made the producer emit `null AS <column>`.",
+    "expressions_ignored_for_ir_kinds": [
+      "SourceQualifier"
+    ],
+    "output_column_order": "FIELD_ELEMENT_DOCUMENT_ORDER",
+    "input_column_naming": "UPSTREAM_FIELD",
+    "input_columns_from": "FIELD_EDGES",
+    "input_column_type_from": "LOCAL_PORT",
+    "emit_scale_when_zero": true,
+    "inline_local_variables": false,
+    "drop_local_variables_from_outputs": false,
+    "port_reference_case_insensitive": true,
+    "local_variable_porttype": "LOCAL",
+    "output_porttypes": [
+      "OUTPUT"
+    ],
+    "input_porttypes": [
+      "INPUT"
+    ],
+    "exclude_port_groups_with_flag": null,
+    "exclude_port_groups_name_matches": [],
+    "exclude_unwired_output_groups": false,
+    "ref_field_passthrough_rule": null
+  },
+  "type_vocabulary": {
+    "carry": "ODI_QUALIFIED_DATATYPE",
+    "vocabulary": [
+      "ORACLE.VARCHAR2",
+      "ORACLE.NUMBER",
+      "ORACLE.DATE"
+    ],
+    "precision_field_carries": "ODI_LENGTH",
+    "known_defect": "Technology-qualified ODI datatype names (ORACLE.VARCHAR2), not Snowflake types. Vocabulary is what the measured exports state, not the full Oracle technology."
+  },
+  "edge_policy": {
+    "element_edges_from": "EXPLICIT_EDGE_ELEMENTS",
+    "collapse_connectors_by": null,
+    "label_source": "ODI_CONNECTIONS_ARE_UNLABELLED",
+    "label_when_absent": null
+  },
+  "default_value_policy": {
+    "error_function_prefix": null,
+    "error_default_disposition": null,
+    "literal_default_on_unconnected_input": null,
+    "discardable_label": "DISCARDABLE",
+    "load_bearing_label": "LOAD_BEARING"
+  },
+  "expression_syntax": {
+    "string_quotes": [
+      "'"
+    ],
+    "string_escape_char": "'",
+    "reference_delimiters": null,
+    "identifier_extra_chars": ".",
+    "sequence_reference": {
+      "pattern": ":(?P<project>[A-Za-z_]\\w*)\\.(?P<seq>[A-Za-z_]\\w*)_NEXTVAL\\b",
+      "kind_literal": "sequence",
+      "db_name_attr": "DbSeqName"
+    },
+    "case_insensitive_resolution": true,
+    "expression_property_read": null,
+    "expression_property_ignored": null
+  },
+  "no_slot_facts": [
+    {
+      "id": "odi_datastore_name",
+      "from": "ELEMENT_ATTR",
+      "attr": "odi_datastore",
+      "note": "SnpMapRef QualifiedName of the component's datastore, dereferenced through IMapRef. Promoted into TableName through UNQUALIFIED_TAIL."
+    },
+    {
+      "id": "odi_filter_condition",
+      "from": "CHILD_ATTR",
+      "xpath": "./SnpMapProp[@Name='FILTER_CONDITION']/SnpMapExpr",
+      "attr": "Txt",
+      "note": "The FILTER component's condition text. Promoted into FilterConditions."
+    },
+    {
+      "id": "odi_ikm_name",
+      "from": "ELEMENT_ATTR",
+      "attr": "odi_ikm",
+      "note": "The integration KM of the target component, as <project>.<KM name>, read from its physical node (SnpPhyNode.ITgtCompKm) by document_model.owner_copy. Promoted into IkmName; the producer classifies it with ikm_write_strategies."
+    },
+    {
+      "id": "odi_update_key",
+      "from": "CHILD_ATTR",
+      "xpath": "./SnpMapProp[@Name='UPDATE_KEY']",
+      "attr": "odi_xref_name",
+      "note": "The target's update key, as the SnpMapRef QualifiedName its UPDATE_KEY property refers to (<model>.<datastore>.<key>). Promoted into UpdateKey (the key name). The producer resolves it to columns against the target table's DDL (--target-ddl): a PRIMARY KEY or UNIQUE constraint, or a UNIQUE index, of that name."
+    },
+    {
+      "id": "odi_key_indicator_columns",
+      "from": "ELEMENT_ATTR",
+      "attr": "odi_key_indicator_columns",
+      "note": "The target attributes flagged as key (KEY_INDICATOR=true), comma-separated in attribute order, derived by document_model.child_collect. Promoted into KeyIndicatorColumns. The producer uses them as the writer's keys only when the target states no UPDATE_KEY that resolves: ODI's UPDATE_KEY takes precedence over the attribute flags."
+    },
+    {
+      "id": "odi_non_insert_columns",
+      "from": "ELEMENT_ATTR",
+      "attr": "odi_non_insert_columns",
+      "note": "The target attributes whose Insert checkbox is cleared (INSERT_INDICATOR=false), comma-separated in attribute order, derived by document_model.child_collect. Promoted into NonInsertColumns. An appending writer whose written columns are all cleared, or which clears a PRIMARY KEY or NOT NULL column of the target DDL, loads no row: the producer writes nothing (sink mode none)."
+    },
+    {
+      "id": "odi_lookup_no_match_rows",
+      "from": "CHILD_ATTR",
+      "xpath": "./SnpMapProp[@Name='NO_MATCH_ROWS']",
+      "attr": "PropValue",
+      "note": "A LOOKUP component's NO_MATCH_ROWS property, verbatim. Promoted into NoMatchRows."
+    },
+    {
+      "id": "odi_ikm_replace_target",
+      "from": "ELEMENT_ATTR",
+      "attr": "odi_replace_target",
+      "note": "Derived by document_model.child_any from the target's IKM options (TRUNCATE or DELETE_ALL true). Promoted into TruncateTarget."
+    }
+  ],
+  "neutral_defaults": {},
+  "dialect": {
+    "_comment": "ODI expressions are written in the target technology's SQL -- here Oracle -- with ODI substitution methods (<%=odiRef...%>, #VAR) allowed. Nothing is translated: unknown identifiers are residue for the model, as on every AI-First platform without a translation table.",
+    "identical": [],
+    "syntactically_identical_semantically_divergent": {},
+    "divergent_operator_lengths": [
+      1
+    ],
+    "known_functions_identical": [
+      "EXTRACT",
+      "UPPER"
+    ],
+    "_functions_note": "Oracle and Snowflake agree on these for the argument types ODI targets use: UPPER of a string, and EXTRACT(YEAR|MONTH|DAY FROM a date or timestamp); both return NULL for a NULL argument. Add a function only after checking its NULL and edge behaviour on both.",
+    "concat_null_as_empty": true,
+    "_concat_note": "Oracle reads NULL as the empty string in ||, and an empty result as NULL. With this flag the producer writes a || b as NULLIF(CONCAT(COALESCE(a, ''), COALESCE(b, '')), ''), which keeps both rules on Snowflake.",
+    "unknown_identifier_disposition": "RESIDUE",
+    "value_type_semantics": {
+      "ORACLE.DATE": "An Oracle DATE is a point in time, not a calendar date: it holds the year through the second (Oracle Database SQL Language Reference, DATE data type). Lower it to TIMESTAMP_NTZ, never DATE; a CAST(... AS DATE) or a DATE column drops the time of day."
+    }
+  },
+  "ikm_write_strategies": {
+    "_comment": "How each integration KM writes its target, by KM name (the name after the project in the SnpMapRef QualifiedName that SnpPhyNode.ITgtCompKm names). MEASURED names: IKM Oracle Control Append and IKM SQL Control Append, IKM Oracle Incremental Update and IKM SQL Incremental Update, IKM SQL Insert and IKM SQL Delete (production exports); IKM Oracle Merge and IKM Oracle Update (PRJ_A_0); IKM Oracle Insert and IKM SQL Merge are classified by name only (added with the writer-order change, not measured here). A KM not listed here, including a project copy of a stock KM under another name, has no strategy: the target is raised (detector ikm_write_strategy), never defaulted to append. merge (update the rows that match the update key and insert the rest), update (update the matching rows only) and delete write on the key the producer resolves from UPDATE_KEY in the target DDL, or from the attributes flagged KEY_INDICATOR; when no key is known the write carries none and is raised per writer (detector unresolved_write_keys). A writer that merges, updates or deletes where another writer already loads the same table gets a model of its own on its own relation (producer FlowWritersOf) that applies its write as a post_hook on those keys.",
+    "append": ["IKM Oracle Control Append", "IKM SQL Control Append", "IKM SQL Insert", "IKM Oracle Insert"],
+    "merge": ["IKM Oracle Incremental Update", "IKM SQL Incremental Update", "IKM Oracle Merge", "IKM SQL Merge"],
+    "update": ["IKM Oracle Update"],
+    "delete": ["IKM SQL Delete"]
+  },
+  "gate_a_exclusions": [
+    {
+      "id": "odi.exclude.ikm.v1",
+      "kind": "KI",
+      "ir_node": {"unsupported": "KI", "id_prefix": "treatment:"},
+      "residue": {"record_class": "SnpTrt", "field": "TrtType", "equals": "KI"},
+      "reason": "The integration knowledge module (SnpTrt TrtType KI) is a load template, not data: it has no model by design. Its one dataflow fact, replace vs append, is read into TruncateTarget through the target's option group; its write type (Control Append, Incremental Update, Merge, Update, Delete) is read from the target's physical node into odi_ikm and classified by ikm_write_strategies; a target whose KM the table does not list is raised per target by the ikm_write_strategy detector, and a keyed write (Incremental Update, Merge, Update, Delete) whose keys are not known by unresolved_write_keys, so excluding the KM node does not drop its write type. Other SnpTrt kinds (procedures U, LKM/CKM/JKM) and the SnpPhyNode records stay residue."
+    },
+    {
+      "id": "odi.exclude.mapping_unit_of_work.v1",
+      "kind": "mapping",
+      "ir_node": {"unsupported": "mapping"},
+      "reason": "The mapping is the unit of work (kind_dispatch.mapping role UNIT_OF_WORK): a container of components with no connection of its own, so its IR node has no source element under odi.mapcomp.v1 by design. Same reasoning as the Hop pipeline and DSJOB."
+    }
+  ],
+  "residue": {
+    "source_datastore_columns": "A project export does not contain the model, so a SOURCE datastore declares no columns; they are reconstructed only from the downstream expressions that reference them (EMPLOYEES.EMPLOYEE_ID).",
+    "physical_design": "Execution units and deployment specs (the physical tab) are not read. The integration KM of each target node is read (ITgtCompKm) and classified by ikm_write_strategies; the replace decision is read from its option group. The key columns of a merge, update or delete KM are not read.",
+    "target_load_order": "Mapping property TARGET_LOAD_ORDER is excluded; the measured structure export has one target.",
+    "packages_and_scenarios": "Packages, procedures, knowledge modules, variables and sequences are identified as NotSupported elements, so each is a diagnostic with a location. Scenarios (compiled copies), schedules and run history are excluded by named rule.",
+    "coverage_gate": "MEASURED by coverage_gate.RULES odi.mapcomp.v1: one element per SnpMapComp (id IMapComp, name Name, kind TypeName). Links are gate_a odi.mapconn.v1 (SnpMapConn, endpoints through SnpMapCp.IOwnerMapComp); every other record class, including the physical design where the knowledge modules are named (SnpPhyNode, SnpTrt), is residue under odi.residue.class.v1, except the IKM (SnpTrt TrtType KI), which gate_a_exclusions odi.exclude.ikm.v1 discharges with the IKM treatment node as EXCLUDED_BY_TABLE; the mapping (unit-of-work) node is discharged the same way by odi.exclude.mapping_unit_of_work.v1."
+  },
+  "runtime": {
+    "_comment": "How the ORIGINAL platform behaves when it runs, as opposed to what its document says. The repair loop reads this to tell a source-runtime difference from a converted-code defect; the launcher records the facts it can observe for one run in its status.json `runtime` object. Nothing here changes how the source runs. Keys under each list are kind_dispatch kinds.",
+    "time_zone": {
+      "_comment": "ODI generates SQL that runs on the staging and target database, so a clock expression (SYSDATE, SYSTIMESTAMP) reads that database server's clock and zone, not the agent's. DATE and TIMESTAMP values carry no zone; a server not on UTC shifts every clock value by its offset while the converted Snowflake model uses the warehouse session zone. A whole-hour difference on timestamp columns only, equal to that offset, is a source-runtime difference, not a model defect.",
+      "evaluated_on": "the staging/target database server (Oracle: the database host's OS zone for SYSDATE/SYSTIMESTAMP)",
+      "default_when_unset": "database host",
+      "recorded_by_launcher": "status.json runtime.time_zone, runtime.time_zone_source, runtime.utc_offset: the agent's zone, or null for a session on a remote agent or through a command prefix (not observed)",
+      "fix_for_user": "Run the original job against a database whose server zone is the one the converted target assumes, or set the warehouse session TIMEZONE to the server's zone. The user decides; the loop never changes the launcher or the database zone and never shifts or excludes the column."
+    },
+    "stateful_transforms": {
+      "_comment": "Transforms whose sink keeps state across runs, so running the same job twice changes the sink: a second run is not a replay of the first. A difference on such a sink after a re-run is the runtime's, not the model's; the unit's own sink_writes.json mode says which sinks are written this way.",
+      "DATASTORE": "A target datastore keeps the rows earlier runs wrote unless its IKM empties it (TRUNCATE or DELETE_ALL): IKM Incremental Update / Oracle Merge updates and inserts on the update key, IKM SQL Delete removes only the rows its condition matches before the insert, and IKM Control Append or Insert without TRUNCATE appends.",
+      "sequence": "An ODI sequence (native, standard or specific) allocates the next value from the database sequence or the repository counter; values depend on what earlier runs drew."
+    },
+    "wall_clock_transforms": {
+      "_comment": "Transforms whose output depends on when the job ran. Columns they write are the only legitimate comparison exclusions besides clock_columns.json. ODI has no component kind that produces only clock values: clock values come from expressions (wall_clock_functions)."
+    },
+    "wall_clock_functions": {
+      "_comment": "Expression functions that read the clock, per component kind whose attributes carry expressions (target datastore column mappings and expression components). A column computed by one of them alone is a clock column; clock_postpass.py declares it in clock_columns.json from the converted model (which spells it CURRENT_TIMESTAMP(), SYSDATE(), CURRENT_DATE ...), and the repair may exclude it. A column computed from the clock with anything else (TRUNC(SYSDATE) - 16, SYSDATE + 1) stays compared.",
+      "DATASTORE": [
+        "SYSDATE",
+        "SYSTIMESTAMP",
+        "CURRENT_DATE",
+        "CURRENT_TIMESTAMP",
+        "LOCALTIMESTAMP"
+      ],
+      "EXPRESSION": [
+        "SYSDATE",
+        "SYSTIMESTAMP",
+        "CURRENT_DATE",
+        "CURRENT_TIMESTAMP",
+        "LOCALTIMESTAMP"
+      ]
+    },
+    "session_identity_functions": {
+      "_comment": "Expression functions that read who or where the job ran as, per component kind whose attributes carry expressions. ODI's SQL runs on the staging/target database, so USER is the Oracle login the agent connects as, while the converted model's CURRENT_USER() is the Snowflake user running the task: the two never match, and neither is a defect. A column computed by one of them alone may be excluded by the repair; one combined with anything else (NVL(USER, 'X') || '_LOAD', SUBSTR(USER, 1, 3)) stays compared.",
+      "DATASTORE": [
+        "USER",
+        "SYS_CONTEXT('USERENV','SESSION_USER')",
+        "SYS_CONTEXT('USERENV','CURRENT_USER')",
+        "SYS_CONTEXT('USERENV','OS_USER')",
+        "SYS_CONTEXT('USERENV','HOST')",
+        "SYS_CONTEXT('USERENV','DB_NAME')"
+      ],
+      "EXPRESSION": [
+        "USER",
+        "SYS_CONTEXT('USERENV','SESSION_USER')",
+        "SYS_CONTEXT('USERENV','CURRENT_USER')",
+        "SYS_CONTEXT('USERENV','OS_USER')",
+        "SYS_CONTEXT('USERENV','HOST')",
+        "SYS_CONTEXT('USERENV','DB_NAME')"
+      ]
+    },
+    "nondeterministic_transforms": {
+      "_comment": "Transforms whose output is new on every run. ODI has no component kind that generates random values; a random function in an expression (DBMS_RANDOM, SYS_GUID) is not declared here, so such a column stays compared."
+    }
+  }
+}

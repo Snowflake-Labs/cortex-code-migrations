@@ -86,7 +86,8 @@ def build_ledger(brief: dict, element_names: list[str]) -> list[dict]:
     """Pure routing: brief items + tracked element names -> ledger entries.
 
     No disk I/O, no status transitions -- kept separate from `apply_ledger` so the routing rules
-    are directly unit-testable (`ai/CLAUDE.md`: "compute and render stay separate").
+    are directly unit-testable ("compute and render stay separate", in
+    `ai/.claude/skills/contributing-to-assessment/assessment-architecture.md`).
     """
     ledger = []
     for item in brief.get("items", []):

@@ -406,8 +406,8 @@ Width truncates: `MONNAME3.` is the first 3 letters of `MONNAME.`.
 
 | SAS Variable | Snowflake Equivalent |
 |--------------|---------------------|
-| `_N_` | `ROW_NUMBER() OVER (ORDER BY 1)` |
-| `MONOTONIC()` | `ROW_NUMBER() OVER ()` |
+| `_N_` | `ROW_NUMBER() OVER (ORDER BY _SRC_ROW)` |
+| `MONOTONIC()` | `ROW_NUMBER() OVER (ORDER BY _SRC_ROW)` |
 | `_ERROR_` | No direct equivalent; use TRY_* functions |
 | `END=last` (SET option) | `ROW_NUMBER() OVER (ORDER BY sort_col DESC) = 1` |
 

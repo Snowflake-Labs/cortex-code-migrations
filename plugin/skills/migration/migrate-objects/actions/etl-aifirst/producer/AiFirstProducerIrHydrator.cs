@@ -100,6 +100,46 @@ internal static partial class AiFirstProducerIrHydrator
   /// How each target writes its table and which table columns identify a row of it, for every
   /// target, whether or not the producer adjusts its mart. Null when the caller built none.
   /// </param>
+  /// <param name="TableColumnReadsByNodeId">
+  /// The SourceQualifier nodes whose stated table is the whole read, so the producer may read their
+  /// columns from it: only when the IR carries <c>source_reads_table_columns</c>, and never for an
+  /// element that also states query text. Null when the caller built none.
+  /// </param>
+  /// <param name="KnownIdenticalFunctions">
+  /// The IR's optional <c>known_functions_identical</c>: the source functions that mean the same on
+  /// Snowflake. Empty when the IR names none.
+  /// </param>
+  /// <param name="ConcatNullAsEmpty">
+  /// The IR's optional <c>concat_null_as_empty</c>: the source's <c>||</c> reads NULL as the empty
+  /// string (Oracle), so a target expression's concatenation is rewritten to keep that.
+  /// </param>
+  /// <param name="SequencesByNodeId">
+  /// The sequences the emitter listed for a node (<c>element.SequencesUsed</c>): the only ones whose
+  /// qualified <c>NEXTVAL</c> a target expression of that node may name. Null when the caller built none.
+  /// </param>
+  /// <param name="EngineTableKeysByNodeId">
+  /// ODI only: the table name the engine is handed for a target it must not UNION ALL into the mart of
+  /// the first writer of its bare table name. The engine decides "this table already has a mart" on the
+  /// bare name alone, so such a writer is translated under a distinct name. Two cases: a target whose
+  /// bare table name another target shares under a different database or schema (its mart's alias is
+  /// put back to the real table), and a flow writer (<see cref="FlowWritersByNodeId"/>; its mart's
+  /// alias is its own model name). Null when no target needs it.
+  /// </param>
+  /// <param name="UnmappedTargetColumnsAreNull">
+  /// The IR's optional <c>unmapped_target_columns_are_null</c>: a target column no input feeds is
+  /// legitimately unmapped, so the mart selects it as a typed NULL.
+  /// </param>
+  /// <param name="FlowWritersByNodeId">
+  /// ODI only: each writer of a table that merges, updates or deletes where another writer loads the
+  /// same table, mapped to the first writer of that table that appends (the first writer when none
+  /// does). The engine puts such a writer into the first writer's mart and gives it no model of its own, so the producer translates it as a target
+  /// of its own on a relation of its own. Null when no table has one.
+  /// </param>
+  /// <param name="CrossMappingReads">
+  /// ODI only: each source datastore that reads a table another mapping of the unit writes, with the
+  /// writers it must run after (see <c>AiFirstProducerIrHydrator.CrossMappingReads.cs</c>). Null when
+  /// there is none.
+  /// </param>
   internal sealed record HydratedIr(
     DagPipeline<Transformation> Pipeline,
     IReadOnlyDictionary<string, string> ModelNamesByNodeId,
@@ -110,7 +150,15 @@ internal static partial class AiFirstProducerIrHydrator
     IReadOnlyList<IrParameter> Parameters,
     IReadOnlyDictionary<string, TargetWriteMode> WriteModesByNodeId,
     string? ParameterFile = null,
-    IReadOnlyDictionary<string, SinkWrite>? SinkWritesByNodeId = null);
+    IReadOnlyDictionary<string, SinkWrite>? SinkWritesByNodeId = null,
+    IReadOnlySet<string>? TableColumnReadsByNodeId = null,
+    IReadOnlySet<string>? KnownIdenticalFunctions = null,
+    bool ConcatNullAsEmpty = false,
+    IReadOnlyDictionary<string, IReadOnlySet<string>>? SequencesByNodeId = null,
+    IReadOnlyDictionary<string, string>? EngineTableKeysByNodeId = null,
+    bool UnmappedTargetColumnsAreNull = false,
+    IReadOnlyDictionary<string, string>? FlowWritersByNodeId = null,
+    IReadOnlyList<CrossMappingRead>? CrossMappingReads = null);
 
   /// <summary>How a target writes its table, where the engine's translation is not the whole answer.</summary>
   internal enum TargetWriteKind
@@ -124,14 +172,28 @@ internal static partial class AiFirstProducerIrHydrator
     /// <summary>Replace the table's rows, but only when this run's input has rows.</summary>
     ReplaceIfRows,
 
+    /// <summary>
+    /// Empty the pre-created table, then append this run's rows (an ODI IKM's TRUNCATE or DELETE_ALL).
+    /// </summary>
+    TruncateThenAppend,
+
     /// <summary>Per row, a flag field picks INSERT, UPDATE on the key, or DELETE on the key.</summary>
     Synchronize,
 
     /// <summary>A versioned (slowly changing, type 2) dimension keyed by a generated technical key.</summary>
     Scd2,
 
+    /// <summary>UPDATE on the key: overwrite <see cref="TargetWriteMode.UpdateColumns"/> of matching rows, insert nothing.</summary>
+    UpdateOnly,
+
+    /// <summary>DELETE the rows whose key matches; insert nothing.</summary>
+    DeleteOnly,
+
     /// <summary>Insert each combination of the key columns not in the table, with a generated technical key.</summary>
     Combination,
+
+    /// <summary>Change no row: the writer can load none (an ODI target whose required attributes are not insertable).</summary>
+    NoWrite,
   }
 
   /// <summary>One target's write mode.</summary>
@@ -142,11 +204,17 @@ internal static partial class AiFirstProducerIrHydrator
   /// The settings a producer strategy macro reads from the model's config (Synchronize, Scd2,
   /// Combination); null for the kinds the engine's own strategies cover.
   /// </param>
+  /// <param name="OneRowPerKey">
+  /// True when the source applies its rows one at a time, so the model keeps one input row per key.
+  /// False for a set-based MERGE (an ODI IKM's): every input row reaches the MERGE, and the rows of a
+  /// key the table does not hold are all inserted.
+  /// </param>
   internal sealed record TargetWriteMode(
     TargetWriteKind Kind,
     IReadOnlyList<string> KeyColumns,
     IReadOnlyList<string> UpdateColumns,
-    IReadOnlyDictionary<string, object?>? Spec = null);
+    IReadOnlyDictionary<string, object?>? Spec = null,
+    bool OneRowPerKey = true);
 
   /// <summary>One unit parameter or variable as the IR states it.</summary>
   /// <param name="Name">The source name; its ConstantReference is the CONFIG, --vars and var() key.</param>
@@ -196,26 +264,51 @@ internal static partial class AiFirstProducerIrHydrator
   /// </param>
   internal sealed record UnsupportedIrNode(string Id, string Name, string NativeKind, string? ModelName = null);
 
-  internal static HydratedIr Hydrate(string json, string? platformId = null)
+  internal static HydratedIr Hydrate(string json, string? platformId = null, ProducerTargetKeys? targetKeys = null)
   {
     using var document = JsonDocument.Parse(json);
     var root = document.RootElement;
+    var superseded = DialectPlatform.IsOdi(platformId) ? SupersededTruncatingWriters(root) : new Dictionary<string, string>();
+
+    var flowWriters = DialectPlatform.IsOdi(platformId) ? FlowWritersOf(root, superseded) : null;
+    var ikmStrategies = IkmStrategies(root);
+    var crossMappingReads = DialectPlatform.IsOdi(platformId) ? CrossMappingReadsOf(root, superseded) : null;
 
     var nodes = new List<DagNode<Transformation>>();
     var nodesById = new Dictionary<string, DagNode<Transformation>>(StringComparer.Ordinal);
     var modelNames = new Dictionary<string, string>(StringComparer.Ordinal);
     var sourceRelations = new Dictionary<string, string>(StringComparer.Ordinal);
+    var odiSourceIdentities = DialectPlatform.IsOdi(platformId)
+      ? new Dictionary<string, (string Schema, string Database)>(StringComparer.Ordinal)
+      : null;
+    var readsTableColumns = root.TryGetProperty("source_reads_table_columns", out var readsJson)
+      && readsJson.ValueKind == JsonValueKind.True;
+    var tableColumnReads = new HashSet<string>(StringComparer.Ordinal);
+    var knownIdentical = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    if (root.TryGetProperty("known_functions_identical", out var knownJson) && knownJson.ValueKind == JsonValueKind.Array)
+    {
+      knownIdentical.UnionWith(knownJson.EnumerateArray().Select(f => f.GetString() ?? string.Empty));
+    }
+    var concatNullAsEmpty = root.TryGetProperty("concat_null_as_empty", out var concatJson)
+      && concatJson.ValueKind == JsonValueKind.True;
+    var unmappedAreNull = root.TryGetProperty("unmapped_target_columns_are_null", out var unmappedJson)
+      && unmappedJson.ValueKind == JsonValueKind.True;
     var unsupported = new List<UnsupportedIrNode>();
     var modelAuthored =
       new Dictionary<string, IReadOnlyList<ModelAuthoredFact>>(StringComparer.Ordinal);
     var unsupportedIds = new HashSet<string>(StringComparer.Ordinal);
     var writeModes = new Dictionary<string, TargetWriteMode>(StringComparer.Ordinal);
     var sinkWrites = new Dictionary<string, SinkWrite>(StringComparer.Ordinal);
+    var sequences = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
 
     foreach (var nodeJson in Required(root, "nodes").EnumerateArray())
     {
       var id = RequiredString(nodeJson, "id");
       var elementJson = Required(nodeJson, "element");
+      if (OptionalStringList(elementJson, "SequencesUsed") is { Count: > 0 } sequencesUsed)
+      {
+        sequences.Add(id, new HashSet<string>(sequencesUsed, StringComparer.OrdinalIgnoreCase));
+      }
 
       // An explicit null $kind is the producer saying "I identified this element and it has no
       // data-flow mapping". Take it at its word: record it and keep it out of the graph, because a
@@ -253,7 +346,9 @@ internal static partial class AiFirstProducerIrHydrator
       var type = RequiredString(nodeJson, "type");
       var modelName = RequiredString(nodeJson, "modelName");
 
-      var node = new DagNode<Transformation>(id, type, HydrateElement(elementJson, id, platformId));
+      var filledRefusal = DatabaseFilledRefusal(elementJson, platformId, flowWriters?.ContainsKey(id) == true,
+        StrategyOf(ikmStrategies, OptionalString(elementJson, "IkmName")), targetKeys);
+      var node = new DagNode<Transformation>(id, type, HydrateElement(elementJson, id, platformId, superseded, unmappedAreNull, filledRefusal));
       nodes.Add(node);
       if (!nodesById.TryAdd(id, node) || unsupportedIds.Contains(id))
       {
@@ -262,7 +357,7 @@ internal static partial class AiFirstProducerIrHydrator
 
       modelNames.Add(id, modelName);
 
-      var writeMode = WriteModeOf(node.Element, elementJson);
+      var writeMode = WriteModeOf(node.Element, elementJson, platformId);
       if (writeMode is not null)
       {
         writeModes.Add(id, writeMode);
@@ -270,6 +365,40 @@ internal static partial class AiFirstProducerIrHydrator
 
       if (SinkWriteOf(node.Element, elementJson, writeMode) is { } sinkWrite)
       {
+        // A flow writer's rows reach the table through the KM's own write, not through its model.
+        if (flowWriters?.ContainsKey(id) == true)
+        {
+          sinkWrite = sinkWrite with { Mode = FlowSinkMode(StrategyOf(ikmStrategies, OptionalString(elementJson, "IkmName"))) };
+        }
+
+        // ODI states its update key by name only; its columns come from the target table's DDL.
+        if (DialectPlatform.IsOdi(platformId))
+        {
+          sinkWrite = WithUpdateKey(sinkWrite, elementJson, StrategyOf(ikmStrategies, OptionalString(elementJson, "IkmName")), targetKeys);
+        }
+
+        // An ODI writer whose KM merges, updates or deletes, and whose keys are known, writes on them.
+        if (DialectPlatform.IsOdi(platformId) && writeMode is null && flowWriters?.ContainsKey(id) != true
+          && OdiKeyedWriteOf(sinkWrite, node.Element, elementJson, StrategyOf(ikmStrategies, OptionalString(elementJson, "IkmName"))) is var (keyed, keyedSink))
+        {
+          sinkWrite = keyedSink;
+          if (keyed is not null)
+          {
+            writeModes.Add(id, keyed);
+          }
+        }
+
+        // An ODI appending writer whose required attributes are not insertable loads no row.
+        if (DialectPlatform.IsOdi(platformId) && !writeModes.ContainsKey(id) && flowWriters?.ContainsKey(id) != true
+          && OdiNoWriteOf(sinkWrite, node.Element, elementJson, StrategyOf(ikmStrategies, OptionalString(elementJson, "IkmName")), targetKeys) is var (noWrite, noWriteSink))
+        {
+          sinkWrite = noWriteSink;
+          if (noWrite is not null)
+          {
+            writeModes.Add(id, noWrite);
+          }
+        }
+
         sinkWrites.Add(id, sinkWrite);
       }
 
@@ -302,7 +431,28 @@ internal static partial class AiFirstProducerIrHydrator
       if (node.Element is SourceQualifier
         && OptionalString(elementJson, "TableName") is { Length: > 0 } relation)
       {
+        if (odiSourceIdentities is not null)
+        {
+          var alias = AiFirstProducerDataFlowContext.SanitizeRelationIdentifier(relation);
+          var identity = (
+            Schema: ProducerTargetKeys.IdentifierIdentity(OptionalString(elementJson, "SchemaName")),
+            Database: ProducerTargetKeys.IdentifierIdentity(OptionalString(elementJson, "Database")));
+          if (odiSourceIdentities.TryGetValue(alias, out var previous) && previous != identity)
+          {
+            throw new InvalidOperationException(
+              $"Ambiguous ODI source raw.{alias}: schema/database {previous} and {identity} share one dbt source name.");
+          }
+
+          odiSourceIdentities[alias] = identity;
+        }
+
         sourceRelations.Add(id, relation);
+
+        // A table that sits beside query text is not the whole read: leave such a source to the engine.
+        if (readsTableColumns && !QueryTextKeys.Any(k => OptionalString(elementJson, k) is { Length: > 0 }))
+        {
+          tableColumnReads.Add(id);
+        }
       }
     }
 
@@ -350,14 +500,93 @@ internal static partial class AiFirstProducerIrHydrator
       parameterFile = OptionalString(parameterFileJson, "name");
     }
 
-    edges = WriteOutputRows.Route(nodes, edges, modelNames, writeModes);
+    edges = WriteOutputRows.Route(nodes, edges, modelNames, writeModes, DialectPlatform.IsOdi(platformId));
     var pipeline = new DagPipeline<Transformation> { Nodes = nodes, Edges = edges };
     return new HydratedIr(
       pipeline, modelNames, unsupported, droppedEdges, sourceRelations, modelAuthored, parameters, writeModes,
-      parameterFile, sinkWrites);
+      parameterFile, sinkWrites, tableColumnReads, knownIdentical, concatNullAsEmpty, sequences,
+      DialectPlatform.IsOdi(platformId) ? EngineTableKeys(nodes, flowWriters, modelNames) : null,
+      unmappedAreNull, flowWriters, crossMappingReads);
   }
 
-  private static TargetWriteMode? WriteModeOf(Transformation element, JsonElement elementJson)
+  /// <summary>
+  /// ODI: of several writers that truncate the same qualified table before loading it, only the last
+  /// one's rows survive, so the earlier ones must not be UNION ALLed into the mart. Maps each earlier
+  /// writer's node id to the id of the writer that replaces it. Document order stands for run order,
+  /// which an export does not state.
+  /// </summary>
+  private static Dictionary<string, string> SupersededTruncatingWriters(JsonElement root)
+  {
+    var lastByTarget = new Dictionary<(string, string, string), string>();
+    var writers = new List<(string Id, (string, string, string) Target)>();
+    foreach (var nodeJson in Required(root, "nodes").EnumerateArray())
+    {
+      var elementJson = Required(nodeJson, "element");
+      if (OptionalString(elementJson, "$kind") != "TargetTransformation"
+        || !IsYes(elementJson, "TruncateTarget") || IsYes(elementJson, "OnlyWhenHaveRows"))
+      {
+        continue;
+      }
+
+      var id = RequiredString(nodeJson, "id");
+      var target = QualifiedTarget(elementJson);
+      writers.Add((id, target));
+      lastByTarget[target] = id;
+    }
+
+    return writers.Where(w => lastByTarget[w.Target] != w.Id).ToDictionary(w => w.Id, w => lastByTarget[w.Target]);
+  }
+
+  /// <summary>The identity two writers share when they name the same table.</summary>
+  internal static (string Database, string Schema, string Table) QualifiedTarget(JsonElement elementJson)
+    => QualifiedTarget(OptionalString(elementJson, "Database"), OptionalString(elementJson, "SchemaName"), RequiredString(elementJson, "TableName"));
+
+  /// <inheritdoc cref="QualifiedTarget(JsonElement)"/>
+  internal static (string Database, string Schema, string Table) QualifiedTarget(string? database, string? schema, string table) => (
+    ProducerTargetKeys.IdentifierIdentity(database),
+    ProducerTargetKeys.IdentifierIdentity(schema),
+    AiFirstProducerDataFlowContext.SanitizeRelationIdentifier(table).ToUpperInvariant());
+
+  /// <summary>
+  /// ODI: a distinct engine table name for every target that shares its bare table name with a
+  /// target in another database or schema (the first qualification seen keeps the real name), and for
+  /// every flow writer. A flow writer's key names its model too, so it is never the key of the
+  /// appending writers of its own qualified table, which still combine.
+  /// </summary>
+  private static IReadOnlyDictionary<string, string>? EngineTableKeys(
+    List<DagNode<Transformation>> nodes,
+    IReadOnlyDictionary<string, string>? flowWriters,
+    IReadOnlyDictionary<string, string> modelNames)
+  {
+    var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+    var targets = nodes.Where(n => n.Element is TargetTransformation).ToList();
+    static (string, string, string) Identity(TargetTransformation t) => QualifiedTarget(t.Database, t.SchemaName, t.TableName);
+    foreach (var byTable in targets.GroupBy(n => Identity((TargetTransformation)n.Element).Item3, StringComparer.Ordinal))
+    {
+      var first = Identity((TargetTransformation)byTable.First().Element);
+      foreach (var node in byTable)
+      {
+        var target = (TargetTransformation)node.Element;
+        if (Identity(target) != first)
+        {
+          keys.Add(node.Id, $"{target.TableName}.{target.Database}.{target.SchemaName}".ToLowerInvariant());
+        }
+      }
+    }
+
+    foreach (var node in targets.Where(n => flowWriters?.ContainsKey(n.Id) == true))
+    {
+      var target = (TargetTransformation)node.Element;
+      keys[node.Id] = $"{target.TableName}.{target.Database}.{target.SchemaName}.{modelNames[node.Id]}".ToLowerInvariant();
+    }
+
+    return keys.Count == 0 ? null : keys;
+  }
+
+  // Element keys that state a query, filter or join beside the table (the engine's SourceQualifier modes).
+  private static readonly string[] QueryTextKeys = ["SqlQuery", "SourceFilter", "UserDefinedJoin", "Query"];
+
+  private static TargetWriteMode? WriteModeOf(Transformation element, JsonElement elementJson, string? platformId)
   {
     if (element is not UnsupportedTransformation && StatefulWriteModeOf(elementJson) is { } stateful)
     {
@@ -376,6 +605,8 @@ internal static partial class AiFirstProducerIrHydrator
           : new TargetWriteMode(TargetWriteKind.Upsert, keys, updates);
       case TargetTransformation when IsYes(elementJson, "TruncateTarget") && IsYes(elementJson, "OnlyWhenHaveRows"):
         return new TargetWriteMode(TargetWriteKind.ReplaceIfRows, [], []);
+      case TargetTransformation when IsYes(elementJson, "TruncateTarget") && DialectPlatform.IsOdi(platformId):
+        return new TargetWriteMode(TargetWriteKind.TruncateThenAppend, [], []);
       default:
         return null;
     }
@@ -452,7 +683,9 @@ internal static partial class AiFirstProducerIrHydrator
     };
   }
 
-  private static Transformation HydrateElement(JsonElement elementJson, string nodeId, string? platformId)
+  private static Transformation HydrateElement(
+    JsonElement elementJson, string nodeId, string? platformId, IReadOnlyDictionary<string, string> superseded,
+    bool unmappedTargetColumnsAreNull = false, string? targetRefusal = null)
   {
     // Never null here: Hydrate routes an explicit null $kind to UnsupportedNodes before this point.
     var kind = RequiredString(elementJson, "$kind");
@@ -501,12 +734,27 @@ internal static partial class AiFirstProducerIrHydrator
       //
       // TruncateTarget is the engine's slot for "this write replaces the table", so the translator
       // forces `table`. Truncate only when the input has rows has no engine slot: own strategy.
+      // ODI keeps the engine's append mart: a `table` rebuild would drop the table ODI's target DDL
+      // pre-created, so the truncate becomes a pre_hook instead (TargetWriteKind.TruncateThenAppend).
+      "TargetTransformation" when superseded.TryGetValue(nodeId, out var replacedBy) => new UnsupportedTransformation
+      {
+        OriginalTransformationText = (OptionalString(elementJson, "_unsupported") ?? kind) + "\n"
+          + $"this ODI target truncates its table before loading it, and the writer '{replacedBy}' of the same table loads after it, "
+          + "so only that writer's rows remain; it is not combined with this one",
+        IssueCodeForNotConverted = IssueName.ExceptionThrownWhileConverting,
+      },
+      "TargetTransformation" when targetRefusal is not null => new UnsupportedTransformation
+      {
+        OriginalTransformationText = (OptionalString(elementJson, "_unsupported") ?? kind) + "\n" + targetRefusal,
+        IssueCodeForNotConverted = IssueName.ExceptionThrownWhileConverting,
+      },
       "TargetTransformation" => new TargetTransformation
       {
         TableName = AiFirstProducerDataFlowContext.SanitizeRelationIdentifier(RequiredString(elementJson, "TableName")),
         SchemaName = OptionalString(elementJson, "SchemaName"),
         Database = OptionalString(elementJson, "Database"),
-        TruncateTarget = IsYes(elementJson, "TruncateTarget") && !IsYes(elementJson, "OnlyWhenHaveRows"),
+        TruncateTarget = IsYes(elementJson, "TruncateTarget") && !IsYes(elementJson, "OnlyWhenHaveRows")
+          && !DialectPlatform.IsOdi(platformId),
       },
 
       // KEYED WRITES INTO A NAMED TABLE (Hop Insert/update, Update, Delete). Each hands the engine a
@@ -577,6 +825,17 @@ internal static partial class AiFirstProducerIrHydrator
     element.Id = nodeId;
     element.InputColumns = HydrateColumns(elementJson, "InputColumns");
     element.OutputColumns = HydrateColumns(elementJson, "OutputColumns");
+
+    // Columns of the target table the mapping does not state, read from its DDL (target_table_columns.py).
+    // They join the stated ones only when the table opts in; the unmapped-column rule then selects each
+    // as a typed NULL, since no input feeds it. One the mapping states is not added twice.
+    if (unmappedTargetColumnsAreNull && element is TargetTransformation)
+    {
+      var stated = element.OutputColumns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+      var unstated = HydrateColumns(elementJson, "UnstatedTableColumns").Where(c => stated.Add(c.Name)).ToList();
+      element.OutputColumns.AddRange(unstated);
+      ProducerUnmappedTargetColumns.MarkUnstated(element, unstated.Select(c => c.Name));
+    }
 
     // INVARIANT 3 RESOLVED BY MEASUREMENT. The rule was to leave `Columns` empty "until a spike
     // proves otherwise", and leaving it empty WAS that spike. It has now produced its result, so the

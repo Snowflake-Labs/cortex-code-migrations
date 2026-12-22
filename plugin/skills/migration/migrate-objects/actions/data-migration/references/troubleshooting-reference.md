@@ -129,6 +129,26 @@ WHERE WORKFLOW_ID != <your_workflow_id>
 
 ---
 
+## DMG0087: workflow is in another metadata database
+
+**Symptom:** `scai data migrate|validate status|pause|resume|cancel <WORKFLOW>` fails with **DMG0087**: the workflow is not in the metadata database in effect, but it is in `<other>`.
+
+**Cause:** the metadata database in effect changed (an env var or the `metadata_database` pin) after the workflow was created in another one. scai searches only the databases this machine's settings and worker config name and those whose orchestrator runs in the same compute pool, at most five, never the whole account. A `WORKFLOW_OTHER_METADATA_DATABASES_UNCHECKED` warning names the ones it could not check.
+
+**Fix:** nothing was done in `<other>`. Tell the user; once they agree, run the command the suggestion gives, which adds `--metadata-database <other>` for that run only and changes no setting. If `<other>` is where the project's metadata belongs, setting `metadata_database: <other>` in `.scai/config/plugin.yml` is a team decision ([collaboration model](../../../references/collaboration-model.md)).
+
+---
+
+## DMG0086: `worker generate-config` will not overwrite the worker config
+
+**Symptom:** `scai data worker generate-config`, with or without `-y`, fails with **DMG0086**: the existing config points the worker at metadata database `<old>`, which still has a running orchestrator or unfinished workflows, and the resolved one is `<new>`.
+
+**Cause:** regenerating would point the worker at `<new>` and leave that work running in `<old>`, using credits. Data Doctor's `Worker config metadata database` check gives the same advice when `<old>` is live. When `<old>` cannot be checked, the overwrite is not refused; it warns `WORKER_CONFIG_METADATA_DATABASE_UNCHECKED`.
+
+**Fix:** ask the user which database is right. `<old>`: set `metadata_database: <old>` in `.scai/config/plugin.yml` and keep the config. `<new>`: cancel `<old>`'s workflows (`scai data migrate|validate cancel <WORKFLOW> --metadata-database <old>`) and suspend `<old>.DATA_MIGRATION.DATA_MIGRATION_SERVICE`, then run `scai data worker generate-config --force`. Never pass `--force` without that agreement.
+
+---
+
 ## "Table does not exist in the source database" / empty metadata
 
 **Symptom:** The orchestrator logs `TableNotFoundError: Table '<db>.<schema>.<table>' does not exist in the source database`. The worker completed the metadata extraction task without errors, but no data was uploaded.

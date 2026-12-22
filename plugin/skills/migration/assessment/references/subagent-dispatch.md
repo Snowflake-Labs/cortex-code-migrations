@@ -90,7 +90,7 @@ Newest `artifacts/assessment/effort-estimates-*.json`; DDL/hour totals.
 
 ### Anti-patterns
 
-Run only for SQL Server, Redshift, Oracle, and Teradata.
+Run only for SQL Server, Redshift, Oracle, Teradata, and Vertica.
 
 ```bash
 scai assessment anti-patterns
@@ -122,8 +122,8 @@ that project.
 A project has one ETL platform, and `scai assessment etl generate` writes only
 that platform's artifact. Run `scai assessment etl generate` exactly once per
 assessment: the SSIS command when SSIS is in scope, the Informatica command
-when Informatica PowerCenter is. Never both, and never a second generate for
-the same project.
+when Informatica PowerCenter is, the DataStage command when IBM DataStage is.
+Never two, and never a second generate for the same project.
 
 **SSIS generate**, always `--review-mode <parent_review_mode>` where
 `parent_review_mode` is `generate-only`. Resolve `etl_assessment_skill_dir`
@@ -160,6 +160,20 @@ scai assessment etl stats --platform informatica
 Keep the JSON path generate printed: it is `assessment_json` for later
 review/summary Tasks and `--informatica-json` for the report. Under
 `generate-only` this parent generate is the only Informatica step.
+
+**DataStage generate**, always `--review-mode <parent_review_mode>` where
+`parent_review_mode` is `generate-only`. DataStage converts to dbt only, so
+there is no target to record. If generate exits non-zero, the DataStage row is
+`error` with its message and write no HTML.
+
+```bash
+scai assessment etl generate --review-mode <parent_review_mode>
+scai assessment etl stats --platform datastage
+```
+
+Keep the JSON path generate printed: it is `assessment_json` for later
+review/summary Tasks and `--datastage-json` for the report. Under
+`generate-only` this parent generate is the only DataStage step.
 
 ### Discovery
 
@@ -201,11 +215,12 @@ You are a non-interactive sub-agent. Do not ask questions.
 Context: project_dir.
 Call configure(project_dir). The first command only collects issues and leaves
 problem_description empty. That is not done.
-Run scai assessment conversion-issues. For each summary-panel pair, research
-the problem, write
-artifacts/assessment/conversion-issues/updates.json, and rerun:
+Run scai assessment conversion-issues. Research the summary-panel pairs in
+batches of at most 20. Save each batch to
+artifacts/assessment/conversion-issues/updates.json (keep an existing file,
+append, do not rewrite earlier entries) and rerun after each batch:
 scai assessment conversion-issues --updates artifacts/assessment/conversion-issues/updates.json
-Read conversion-issues.json again. Return ok only when every summary row has
+Read conversion-issues.json again after each run. Return ok only when every summary row has
 problem_description non-empty, or when there are zero pairs. Do not return ok after
 the first command. ASM0045 is error, not skipped. Do not upload the ZIP.
 ```
@@ -387,6 +402,68 @@ required. If summary exits non-zero, return error and
 write no HTML. If ai-summary exits non-zero, return error. Then run scai assessment etl stats --platform informatica. Return error
 rather than ok when the summary HTML is missing or empty. Return the common
 JSON contract for informatica-assessment with output_json=assessment_json and
+total/done/pending counts from stats.
+```
+
+### DataStage
+
+DataStage AI review follows the Informatica flow: the parent generate during
+assessment, then review batches and a summary only on demand. Each review
+entry is a sequence job with the parallel jobs it runs, or a parallel job no
+sequence runs.
+
+1. **Generate**, run by the parent in the CLI fan-out (§ One ETL generate per
+   project). Keep the JSON path it prints: it is `assessment_json` for later
+   on-demand dispatches and `--datastage-json` for the report. This is the
+   only DataStage step during assessment.
+2. **Review batches**, only when the user later asks AIM to analyze jobs and
+   has answered all, some, or one (and which names, for some or one). Do not
+   start review until they answer. Tell them it takes about **60s per job**.
+   Run `scai assessment etl stats --platform datastage` from the project root.
+   While it reports pending entries the user asked for, send one review child
+   with `batch_size=10`, and send the next only after it has returned. Run
+   `stats` again after each one. Stop when no requested entry is pending, or
+   when a batch returned `error` or left the pending count unchanged.
+3. **Summary**, alone, once the last review child has returned, only for
+   on-demand analysis.
+
+Never run two review children at once: each `etl update` rewrites the whole
+assessment JSON under its lock.
+
+Review batch (one at a time, each up to 10 entries):
+
+```text
+Read and follow plugin/skills/migration/assessment/datastage-assessment/SKILL.md.
+You are a non-interactive sub-agent. Do not ask questions.
+Context: project_dir, review_mode=review-batch, batch_size=10,
+assessment_json=<path the generate child returned>.
+Up to batch_size times: run scai assessment etl pending --platform datastage
+(exit 1 means none is pending: stop), run
+scai assessment etl scan-package --platform datastage '<path>', read the
+source DSX files it names in full, write that entry's analysis, and run
+scai assessment etl update --platform datastage for that path only. Never
+reuse text from another entry and never skip scan output. If update
+refuses an analysis, rewrite it and run update again. If you cannot finish an
+entry you took, return error naming it. Return the common JSON contract
+for datastage-assessment with output_json=assessment_json and the
+done/pending counts from scai assessment etl stats --platform datastage.
+```
+
+Summary:
+
+```text
+Read and follow plugin/skills/migration/assessment/datastage-assessment/SKILL.md.
+You are a non-interactive sub-agent. Do not ask questions.
+Context: project_dir, output_dir=<project_dir>/artifacts/assessment/etl,
+review_mode=summary-only, assessment_json=<path the generate child returned>.
+Run Step 4 of the child skill: scai assessment etl summary --platform datastage,
+read the AI summary guide, write <output_dir>/ai_datastage_summary.html, and
+register its absolute path with
+scai assessment etl ai-summary --platform datastage. These actions are
+required. If summary exits non-zero, return error and
+write no HTML. If ai-summary exits non-zero, return error. Then run scai assessment etl stats --platform datastage. Return error
+rather than ok when the summary HTML is missing or empty. Return the common
+JSON contract for datastage-assessment with output_json=assessment_json and
 total/done/pending counts from stats.
 ```
 

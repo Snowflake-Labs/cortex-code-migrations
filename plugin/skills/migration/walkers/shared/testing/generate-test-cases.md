@@ -40,10 +40,12 @@ Anything else: keep `error` as the evidence and `walk escalate` — do not hand-
 ## 5. Fill `test_cases:` with the swarm
 
 The reply carries what the writers need: `yaml_path`, `object_name`, `signature`, `referenced_tables`,
-`key_samples`, and `prompt` (those facts in the writers' prompt). `signature_omitted`: leave the prompt's
-`signature:` line as it is. `key_samples_omitted` names why the key query was not built: one `query_source`
-(`TOP 10` of the columns the key parameters are compared to, tables spelled `${token}.schema.table`) if it
-says how, else keep `key_samples: none`.
+`key_samples`, and `prompt` (those facts in the writers' prompt). `key_samples` come from the statement that
+compares the key parameters, under its own `FROM` / `JOIN`s and the `WHERE` filters that name no parameter.
+`signature_omitted`: leave the prompt's `signature:` line as it is. `key_samples_omitted` names why the key
+query was not built: one `query_source` (`TOP 10` of the columns the key parameters are compared to, over
+that statement's joins and fixed filters, tables spelled `${token}.schema.table`) if it says how, else keep
+`key_samples: none`.
 
 Launch one each of `data_driven`, `edge_cases`, `business_logic` in one message, `run_in_background=true`, as
 their `subagent_type`, with `prompt` verbatim — the agent definition is the contract, no pasted instructions.

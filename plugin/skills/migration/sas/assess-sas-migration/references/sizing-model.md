@@ -14,7 +14,6 @@
 
 | Factor | Multiplier | When Applied |
 |--------|-----------|--------------|
-| LOW confidence | 1.5x | File has nested macros, dynamic %INCLUDE, or external LIBNAME |
 | HIGH volume (>1000 lines) | 1.3x | Large files take proportionally longer to review |
 | External DB dependency | 1.2x | Oracle/DB2/SQL Server passthrough requires function mapping |
 | Boilerplate (DI Studio) | 0.7x | Scaffolding code is mostly deletable |
@@ -23,7 +22,7 @@
 ### Formula
 
 ```
-file_effort = base_hours[tier] × confidence_multiplier × volume_multiplier × external_multiplier × boilerplate_multiplier
+file_effort = base_hours[tier] × volume_multiplier × external_multiplier × boilerplate_multiplier
 ```
 
 Where `base_hours[tier]` uses the "Typical Hours" column by default.

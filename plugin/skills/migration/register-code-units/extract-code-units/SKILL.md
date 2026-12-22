@@ -20,7 +20,7 @@ Tell the user:
 ## Prerequisites
 
 - Migration project initialized (`scai init`)
-- `configure()` called at session start — validates the source connection and, for Oracle/Teradata, seeds the driver cache via [`../../connection/references/driver-bootstrap.md`](../../connection/references/driver-bootstrap.md)
+- `configure()` called at session start — validates the source connection and, for Oracle/Teradata/Vertica, seeds the driver cache via [`../../connection/references/driver-bootstrap.md`](../../connection/references/driver-bootstrap.md)
 - Network access to source database
 
 ## Before extract — confirm the source profile
@@ -116,7 +116,7 @@ Never change a connection's database without the user's confirmation: every late
 migrates the wrong database. This holds for `-d`, re-adding the connection, or editing its
 settings alike.
 
-**Driver note (Oracle / Teradata):** `configure()` seeds the driver cache, so `--driver-path` is normally not needed here. If the cache was missed for any reason, pass `--driver-path <PATH_TO_NUPKG>` on first use; SCAI persists the path machine-wide and reuses it across projects.
+**Driver note (Oracle / Teradata / Vertica):** `configure()` seeds the driver cache, so `--driver-path` is normally not needed here. If the cache was missed for any reason, pass `--driver-path <PATH_TO_NUPKG>` on first use; SCAI persists the path machine-wide and reuses it across projects.
 
 **Examples:**
 ```bash

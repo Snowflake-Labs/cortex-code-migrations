@@ -123,9 +123,11 @@ promoting an entire generated file.
 
 ---
 
-## 4. Confidence
+## 4. Confidence (conversion skill only)
 
-Assess translation confidence per block (or per file, taking the lowest):
+The assessment CLI does not compute confidence (its signals are already scored or listed:
+macros, external sources, `%INCLUDE`s, unrecognised PROCs). The conversion skill rates its own
+translation per block (or per file, taking the lowest):
 
 - **LOW:** more than 2 `%macro` (nested macros); `%include` with a dynamic path (`&`);
   external DB engine present — any of

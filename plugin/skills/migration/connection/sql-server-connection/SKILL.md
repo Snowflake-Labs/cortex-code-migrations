@@ -30,7 +30,7 @@ Tell the user:
 | `--port` | No | Port number (default: 1433) |
 | `--trust-server-certificate` | No | Trust server certificate |
 | `--encrypt` | No | Encrypt connection |
-| `kerberos_principal` | SPCS Windows auth | Client principal (`client@REALM`) written on the profile after `add-sql-server`. Not a SQL username. |
+| `--kerberos-principal` | SPCS Windows auth | Client principal (`client@REALM`), saved as `kerberos_principal`. Not a SQL username. |
 
 ### One connection covers every database on the server
 

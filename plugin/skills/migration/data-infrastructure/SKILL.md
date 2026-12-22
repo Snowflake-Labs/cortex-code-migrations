@@ -13,7 +13,11 @@ project's.
 `scai` commands you run from the project's directory read the same pin (an exported
 `CUSTOM_SNOWCONVERT_DATABASE` still wins), so a custom metadata database is supported: never tell the user it
 must be `SNOWCONVERT_AI`. Repointing a set-up project needs the new database to exist, or
-`configure(recreate_metadata_database=true)`.
+`configure(recreate_metadata_database=true)`. While the old one still runs its orchestrator or unfinished
+workflows, `configure` refuses the move until the user settles it (see
+[configure-snowflake-target](../setup/configure-snowflake-target.md#step-4-handle-a-missing-or-unreachable-database)).
+The first `data_infrastructure(mode="up")` writes the database in effect to `plugin.yml` as `metadata_database`
+when it names none.
 
 ## Command reference
 
@@ -69,6 +73,7 @@ Placement is the user's choice: ask first, **recommend SPCS** for each when they
 - **The orchestrator + worker are shared, brought up ONCE, and reused across every `migrate_data` / `validate_data` dispatch** (migrate → validate → revalidate all run against the same infrastructure). Bring it up with `data_infrastructure(mode="up")` and tear it down with `data_infrastructure(mode="down")` (local) or [./teardown/SKILL.md](./teardown/SKILL.md) (SPCS). Dispatch does **not** start or resume infrastructure — if it is not up, `migrate_data` / `validate_data` return a `remediation` pointing back to `data_infrastructure(mode="up")`.
 - **Whenever infrastructure starts**, tell the user that idle infrastructure can accrue Snowflake credits until teardown — the `data_infrastructure(mode="up")` response includes a `cost_reminder` field to relay.
 - **An open question is not a pause.** Before the session waits on the user with no wave running (a confirmation, an EWI decision, an overnight gap), offer `data_infrastructure(mode="down")`; resume with `mode="up"`. See [Waiting on the user](./teardown/SKILL.md#waiting-on-the-user), and the one-time cost settings (pool `MIN_NODES = 1`, idle SPCS suspend, warehouse auto-suspend, rule-engine Cortex Search lag) in teardown Step 3.
+- **An orchestrator left in another metadata database is the user's call.** `status` and `down` add `stranded_orchestrators` when a metadata database other than the one in effect still runs `DATA_MIGRATION_SERVICE` or unfinished workflows. They look only in databases a local setting names (env vars, `plugin.yml`, `plugin.local.yml`, the worker config) and those whose orchestrator runs in the project's compute pool, at most five. Each entry gives the `service`, `service_status`, `unfinished_workflows`, `found_via` and `switch_back`; `stranded_orchestrators_unchecked` lists the databases that could not be checked. Neither mode touches them: `down` stops nothing outside the database in effect. Tell the user that they still use credits, and only once they agree suspend that service or follow its `switch_back`.
 - **An out-of-date SPCS service is the user's call.** When `up` or `status` returns `upgrade_offer`, show the user each service's `deployed_version` and `pinned_version` before dispatching, and run an `update_command` only once they agree. If an update fails, say so and stop; never recreate the service from a `:dev` or `--custom-image` image instead.
 - **Say what the pool costs from a fresh read.** A pool's state is stale minutes after you read it: an `IDLE` pool with no service suspends itself after its `AUTO_SUSPEND_SECS`. Before telling the user a pool is idle, billing, or worth suspending, re-run `DESCRIBE COMPUTE POOL <POOL>;` in that turn; never repeat a state from an earlier turn.
 
@@ -141,8 +146,9 @@ the orchestrator answer is SPCS. Then act on the answers in the order below.
 
 ### 0.a — Is the source small enough to run direct?
 
-Only for a **SQL Server** source (`scai --direct` supports no other dialect),
-and not under `subagent_mode`. Every other dialect, and a Snowflake source,
+Only for a **SQL Server** source (the size check below is SQL Server's;
+`scai --direct` also runs Oracle, but this card offers Direct only after that
+check), and not under `subagent_mode`. Every other dialect, and a Snowflake source,
 skips 0.a and sees the card as below.
 
 Run the catalog-only table inventory, which reads partition statistics and

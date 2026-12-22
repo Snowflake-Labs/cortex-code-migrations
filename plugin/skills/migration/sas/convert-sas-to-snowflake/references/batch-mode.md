@@ -41,7 +41,8 @@ writes files and state to disk and returns a ≤20-line summary — never file c
 | Trace one file's outputs | data prep returned | SAS, `tables.json`, seed, `run_assumptions.md`, `synthetic-data-rules.md`, `comparison-rules.md`, `validation-execution.md`; **never the converted SQL** | one `tests/<file>/expected/expected_<TABLE>.csv` per table **you list in its prompt**: the T2 set — final outputs and intermediates that join, filter, aggregate or carry RETAIN/BY/LAG state (WORK ones by bare SAS name; skip tables the program deletes); then `tables.py stamp` |
 
 Before dispatching, write `<out>/run_assumptions.md` (≤15 lines): run date and every macro variable's
-value, YEARCUTOFF, what each external macro / missing format is assumed to do. Converter, data prep and
+value, YEARCUTOFF, what each external macro / missing format is assumed to do, and the input
+table + keys of each MEDIUM/HIGH `ORD_*` behavior finding (data prep plants ties there). Converter, data prep and
 tracers all follow it, so a baseline can only disagree with the SQL on logic. Conversion stays with the
 agent that did Steps 1-4 (a fresh converter loses that analysis: measured more runtime and fidelity
 defects); only 10+ file batches split conversion, for context, as below. Add your WORK intermediates

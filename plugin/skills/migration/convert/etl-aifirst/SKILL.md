@@ -46,7 +46,22 @@ failed run and record it as failed below. Only ask for the source document and s
 new producer run when neither artifact exists.
 
 For a new run, take the source document from the unit's `files.source.path`, then hand it
-to the action's driver. Follow [MIGRATE.md](MIGRATE.md) Steps 3 and 4 exactly; from the
+to the action's driver. A platform whose table declares a schema map (ODI) first needs it:
+
+```bash
+python3 "<skill_root>/migrate-objects/actions/etl-aifirst/scripts/schema_map.py" \
+  --table "<skill_root>/migrate-objects/actions/etl-aifirst/platforms/platform_<platform-identity>.json" \
+  --source "$PWD/<files.source.path>"
+```
+
+It prints `{}` for a platform with no map. Otherwise, for every qualifier in `missing`, ask the
+user with `ask_user_question` which Snowflake schema it maps to (ODI: the model code's physical
+schema in their Topology); do not derive it from the qualifier's name. Write their answers into
+the printed `file`, a JSON object `{"<qualifier>": "<SCHEMA>", ...}` that keeps the entries it
+already has, and commit it beside the source document. A qualifier the user leaves unanswered
+stays out of the file: its tables get no schema, which is reported, not guessed.
+
+Follow [MIGRATE.md](MIGRATE.md) Steps 3 and 4 exactly; from the
 project directory they are:
 
 ```bash
@@ -66,7 +81,7 @@ MIGRATE.md Step 4 unchanged. It is what copies
 and orchestration SQL directly under the unit folder) and the reports into `reports/`,
 verifies every file, and removes `$STAGE`. Only then write `files.converted.path`.
 
-Checked-in identities: `adf`, `alteryx`, `datastage`, `hop`, `informatica`, `pentaho`, `ssis`.
+Checked-in identities: `adf`, `alteryx`, `datastage`, `hop`, `informatica`, `odi`, `pentaho`, `ssis`.
 They are internal routing data: never name a platform from this list to the user other
 than Apache Hop, Pentaho, SSIS and Informatica PowerCenter, unless the user named it.
 Pass the identity, not a table path — Stage 0 picks the checked-in table when one matches.
@@ -301,7 +316,9 @@ block goes in the **project** `.scai/settings/test_config.yaml` (full recipe in
 Hop 2.x), `HOP_PROJECT` and `HOP_ENVIRONMENT` go under `env:` because the
 child does not inherit the harness environment. For Pentaho the launcher is
 `pentaho_run_launcher.py` and validate runs with `--platform pentaho`
-(`etl-seed` Step 0b has both blocks).
+(`etl-seed` Step 0b has each block). For ODI it is `odi_run_launcher.py` with
+`--platform odi`, and `ODI_DOMAIN_HOME` (or `ODI_STARTSCEN`), `ODI_INSTANCE`,
+`ODI_AGENT_URL` and `ODI_CONTEXT` under `env:` (recipe in `etl-seed` Step 0b).
 
 ## Writing lineage into the Code Unit Registry
 
@@ -323,14 +340,21 @@ dependencies do — that report is rebuilt generically from any unit's
    measured, and a dependency derived from them is fabricated even when it happens
    to be right.
 2. For each `(schema, table)` pair, resolve it with `query_registry` by table name:
-   match the registry's `source.name` case-insensitively
-   (`where="source.name ILIKE '<table>'"`). The pair's `schema` is the dbt `source()`
+   match the registry's `source.name` case-insensitively, bare or quoted — a table registered from quoted DDL is stored as `"<table>"`
+   (`where="source.name ILIKE '<table>' OR source.name ILIKE '\"<table>\"'"`). The pair's `schema` is the dbt `source()`
    group the emitter wrote (often `raw`), not the registry's schema, so a match whose
    schema differs is still that table; do not reject it for the schema. The emitter
    never invents a database/schema for a `source()` call.
    - Exactly one match: that entry's `id` is the dependency.
    - Zero matches: use the bare table name as `id` and set `"isMissing": true`. Do not drop it.
    - More than one match: do not guess; escalate.
+   **Sequences.** When `lineage.json` has a `sequences` array, each
+   `{schema, sequence}` is a sequence the unit's SQL draws from with `NEXTVAL`
+   (`schema` is null for an unqualified draw). Resolve it the way step 2 resolves a
+   table, by `source.name ILIKE '<sequence>'`, and add it to `dependsOn` with
+   `relationTypes: ["SELECT"]`. Deployment orders units by `dependsOn`, so this edge
+   is what keeps the unit from deploying before its sequence exists. A sequence
+   with no registry match stays in the array with `isMissing: true`.
 3. **Hop and Pentaho writes.** `lineage.json` does not measure Hop or Pentaho
    sinks (TableOutput, Insert/Update, Update, Delete, Synchronize after merge,
    Dimension and Combination lookup/update). If `files.source.path` is a Hop
@@ -348,6 +372,19 @@ dependencies do — that report is rebuilt generically from any unit's
    transform the helper omitted (`tablename_in_field=Y`, empty `<table>`, a
    lookup that does not update). This is not a miner TABLE factory and not
    Formula binding.
+
+   **Producer-stated writes.** For a platform whose table sets
+   `sink_writes_from_producer` (ODI), run instead:
+
+   ```bash
+   python3 <action>/scripts/sink_write_deps.py --sink-writes snowflake/_etl/<PACKAGE>/sink_writes.json
+   ```
+
+   and merge its edges the same way. It reads the targets the producer wrote
+   with their write mode, so a missing `sink_writes.json` means the producer
+   wrote no target: record no write edge, do not invent one. An edge with a
+   non-empty `schema` names that physical schema: when the table name matches
+   units in several schemas, take the one in that schema.
 4. Call once per unit, replacing (not merging) the assembled array:
 
 ```

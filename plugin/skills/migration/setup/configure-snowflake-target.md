@@ -118,6 +118,13 @@ The `configure()` response now carries `schema_status_*` and
   `database_name_unresolvable` below). Do **not** recreate.
 - `schema_status_metadata: error("…could not verify…still exists…")` → quote
   the message; re-check once the session is healthy. Do **not** recreate.
+- `schema_status_metadata: error("…metadata database changed from <OLD>…")`
+  → `<OLD>` may still run its orchestrator or workflows, so `<NEW>` is not
+  set up. Quote it; the user picks: back to `<OLD>`, wind `<OLD>` down then
+  re-check, or move anyway. Only on a confirmed move call
+  `configure(confirm_metadata_database_switch=true)`: `<OLD>` keeps billing.
+  A walker escalates instead.
+- `metadata_database_switched: <OLD> -> <NEW>` → tell the user once.
 - `schema_status_*: error("…")` (any other) → quote the error text to the
   user. Typical causes: PAT profile missing `token` / `token_file_path`, a
   connection name that is not in `~/.snowflake/connections.toml`, incomplete

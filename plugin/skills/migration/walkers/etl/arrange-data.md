@@ -8,11 +8,13 @@ Run the step's `run` as given (op `arrange`). The op reads the seeded YAML, then
 
 - counts each table the unit reads on the source and on Snowflake, and writes neither;
 - empties each sink the unit replaces: `TRUNCATE` on Snowflake (a dynamic table is skipped), and a
-  reset to its generated rows when the source side is a testbed `AIMSBX_TB_*` catalog;
+  reset of the source side on a testbed `AIMSBX_TB_*` catalog;
+- resets a sink in the unit's own pair (`etl_sandbox: true`) with the pair's `reload_tables`,
+  both halves at once, and fails unless both then hold the same rows;
 - leaves a `target_prestate: source` sink as it is on both sides.
 
 A sink is touched only when the unit's `dependsOn` records it writing that table, and never
-while another walker claims it. Anything left as is is listed in `arranged.unread`. Each sink
+while another walker claims it (a sink in the unit's own pair is no one else's). Anything left as is is listed in `arranged.unread`. Each sink
 emptied on Snowflake gets a `validateData` note on its own table unit, since that table's data
 results no longer describe what it holds.
 
