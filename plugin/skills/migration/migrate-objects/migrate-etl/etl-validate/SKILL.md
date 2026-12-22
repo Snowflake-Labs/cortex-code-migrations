@@ -153,7 +153,7 @@ executes both pipelines again and appends to their sinks. Never re-run to read t
 a fix (`fixCode`) the machine arranges the inputs again (`arrangeEtlData`) and dispatches this task
 again: that run is the fix's verification and is the one run of the new dispatch. So does a `validateEtlCoverage` pass that regenerated the package's read tables: that run is its revalidation.
 
-**The CLI owns the registry stamp.** On each unit it actually ran, `scai test etl-validate` writes `codeStatus.validateEtlValidate` (the field keeps the name of the task `validateEtl` replaced):
+**The CLI owns the registry stamp.** On each unit it actually ran, `scai test etl-validate` writes `codeStatus.validateEtlValidate` (the field keeps the name of the task `validateEtl` replaced). AI-First units (`files.source.path` under `source/_etl_aifirst/`) use the same field, regardless of the project's `etl_flow`.
 
 | CLI outcome | Registry stamp |
 |---|---|
@@ -161,6 +161,7 @@ again: that run is the fix's verification and is the one run of the new dispatch
 | A comparison failed | `{ status: "failed", updatedAt, error: "comparison" }` |
 | Nothing was compared (DVF could not build the comparison) | `{ status: "failed", error: "tooling", details.toolingErrors }` |
 | Refused before running (token left after binding, absent table) | `{ status: "failed", error: "UNRESOLVED_BINDING_TOKEN" \| "DEPENDENT_TABLE_MISSING" }` |
+| The source never ran (bindings the launch method cannot honour, a lease another validation holds, an isolation bracket refused, a launch fault) | `{ status: "failed", error: "SOURCE_UNBINDABLE" \| "SOURCE_BUSY" \| "ISOLATION_REFUSED" \| "SOURCE_LAUNCH_FAILED" }` |
 | Skipped (no ETL test YAML) | *no stamp* — field stays pending |
 
 The class is the CLI's verdict on *what* failed, and it decides what happens next: `comparison`

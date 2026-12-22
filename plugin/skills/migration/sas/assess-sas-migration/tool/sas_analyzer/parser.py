@@ -53,6 +53,7 @@ class SASScript:
     includes: List[Dict] = field(default_factory=list)
     line_offset: int = 0      # lines dropped before parsing (EGP header)
     called_macros: set = field(default_factory=set)   # macros the file invokes (%name)
+    behavior_findings: List[Dict] = field(default_factory=list)   # behavior.py, as dicts
 
 
 # ``%include 'path';`` / ``%include "path";`` / ``%include fileref;``

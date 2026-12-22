@@ -72,9 +72,16 @@ row form with its `fix-log-entry` comment.
 ## Push
 
 Edit the converted files, or for a YAML-only fix
-([etl-comparison.md](etl-comparison.md)) the test YAML, minimally. Then
-`walk_run(op="deploy")`; on `{ok: true}`, `walk(action="done")`. A YAML-only
-fix, and a fix for an `auditDbtQuality` failure ([dbt.md](dbt.md)), skips the
-deploy. The machine retries `deploy` or the audit, or after a
+([etl-comparison.md](etl-comparison.md)) the test YAML, minimally. Push the edited
+files before `walk done`. On `{ok: true}`,
+`walk(action="done")`; on failure do what `fix` says.
+
+| Need | Call |
+|---|---|
+| This unit into its live sandbox pair (`etl_sandbox: true`: the step carries `sandbox`; failed task is `validateEtl`) | `walk_run(op="sandbox_object")` |
+| This unit onto the shared databases (failed task is `deploy`, or no live pair) | `walk_run(op="deploy")` |
+
+A YAML-only fix, and a fix for an `auditDbtQuality` failure ([dbt.md](dbt.md)),
+skips the push. The machine retries `deploy` or the audit, or after a
 validation failure arranges the inputs again and re-validates. Never deploy by
 hand: no `snow dbt deploy`, no `CREATE TASK` or `EXECUTE DBT PROJECT`.

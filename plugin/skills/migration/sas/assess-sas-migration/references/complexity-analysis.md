@@ -39,16 +39,26 @@ level (e.g. "Statistical modeling appears in 4 files") rather than listing every
 `retain `, `array `, `merge `, `first.`/`last.`, `%do `, `%if `, `infile `, `ods ` —
 translatable to window functions / CTEs but worth calling out as complexity drivers.
 
-### Confidence reducers (raise risk even within Tier 1)
+### Risk signals (raise risk even within Tier 1)
 
 | Signal | What to grep for | Effect |
 |--------|------------------|--------|
-| Nested/heavy macros | >2 `%macro` | LOW confidence |
-| Dynamic %INCLUDE | `%include` + `&` | LOW confidence (resolved at runtime) |
+| Nested/heavy macros | >2 `%macro` | review macro expansion |
+| Dynamic %INCLUDE | `%include` + `&` | resolved at runtime — collect the sources |
 | %INCLUDE outside scope | `external_includes[].in_scope = false` | Code not assessed — collect before sizing |
-| External DB engines | `oracle`, `teradata`, `db2`, `sqlsvr`, `odbc`, `oledb` | LOW confidence; passthrough/function mapping |
-| Date interval funcs | `intck`, `intnx` | MEDIUM confidence; SAS vs Snowflake alignment differs |
-| NOTSORTED BY | `notsorted` | MEDIUM confidence; ordering assumptions |
+| External DB engines | `oracle`, `teradata`, `db2`, `sqlsvr`, `odbc`, `oledb` | passthrough/function mapping |
+| Date interval funcs | `intck`, `intnx` | SAS vs Snowflake alignment differs |
+| NOTSORTED BY | `notsorted` | ordering assumptions |
+
+### Behavior risks (CLI: `behavior_findings`; full rules in `../../references/behavior-risk-rules.md`)
+
+Standalone mode only — with the CLI, copy `behavior_section.md` instead. Flag, per file:
+
+| Signal | Severity |
+|--------|----------|
+| `nodupkey`, or `first.`/`last.` when the sort has no key beyond BY; `merge` with no BY; random functions (`ranuni`, `rand`) | HIGH |
+| A variable reset on `first.` and updated from itself with no RETAIN; a column-order RETAIN listing a variable set under IF | HIGH (suspected SAS defect) |
+| LAG/DIF under IF, `_n_` beyond `_n_=1`, `obs=`, merge BY with no unique side, INTO without ORDER BY, clock in a filter | MEDIUM |
 
 ---
 

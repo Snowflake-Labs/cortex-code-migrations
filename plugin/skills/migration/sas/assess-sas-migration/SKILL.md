@@ -92,6 +92,7 @@ python assess_sas.py <source_path> --output <output_dir>
 - `<output_dir>/assessment_report.md` — human-readable report
 - `<output_dir>/assessment_report.html` — self-contained, SCAI-themed HTML report (KPIs, tier mix, complexity/volume charts, dependency DAG, per-file detail). Open in a browser; share as the visual deliverable.
 - `<output_dir>/dependency_dag.mmd` — Mermaid dependency graph
+- `<output_dir>/behavior_section.md` / `behavior_open_questions.md` — pre-rendered row-order, reproducibility and suspected-SAS-defect findings (empty when none); copied as-is in Steps 4 and 6
 - `<output_dir>/egp_extracted/<project>/` — **only when `.egp` input was given**: one `.sas`
   file per code-producing task (named `<project>__<flow><position>_<TaskID>.sas`, in process-flow
   run order), `egp_manifest.json` (flows, tasks, edges, data/file nodes, run lists, schedules,
@@ -169,6 +170,7 @@ Produce a **portfolio-level summary** (not a per-file or per-block dump):
 4. **Boilerplate note:** flag DI Studio / DataFlow scaffolding as high-volume / low-complexity.
 5. **Cross-cutting risks:** external DB dependencies, dynamic %INCLUDE, statistical modeling,
    circular cross-file dependencies.
+6. **Behavior & determinism risks:** paste `behavior_section.md` verbatim (do not re-derive it).
 
 Use the **Complexity Analysis Section** in `templates/assessment-report.md` for formatting.
 
@@ -204,7 +206,7 @@ Run **only if** the user opted in at the Step 4 stopping point. **Load `referenc
 
 Apply per-file effort based on:
 - Tier: Tier 1 = base effort, Tier 2 = moderate, Tier 3 = highest
-- Confidence: LOW confidence = multiplier
+- External DB dependency: multiplier
 - Volume: HIGH volume files take longer
 
 Produce (for the separate `effort_staffing_plan.md`, NOT the main report):
@@ -227,7 +229,8 @@ compilation, or validation if unresolved. Derive these from:
 
 Use the **Part 6** format in `templates/assessment-report.md`: an Open Questions table
 (question · why it matters · what it blocks · owner), a Missing/Unverified Inputs table, and a
-Resolution Priority (P1 blocks pilot wave / P2 blocks later waves / P3 clarification). If nothing
+Resolution Priority (P1 blocks pilot wave / P2 blocks later waves / P3 clarification). Append the
+rows of `behavior_open_questions.md` verbatim. If nothing
 is outstanding, state "No open dependencies — all sources available in scope."
 
 ### Step 7: Recommendations
@@ -240,7 +243,7 @@ Based on assessment data, provide:
    - If many cross-file dependencies: "Wave-based migration by dependency cluster"
 
 2. **Risk areas:**
-   - Files with LOW confidence
+   - Files with HIGH behavior risk or suspected SAS defects
    - External database dependencies
    - Statistical PROCs requiring PySpark
 

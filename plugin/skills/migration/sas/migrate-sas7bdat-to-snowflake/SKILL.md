@@ -83,6 +83,17 @@ From the `DIRECTORY()` result, compute the plan and **show it to the user**:
 Table names are the normalized, uppercased folder/file stem (invalid chars → `_`).
 Present the mapping as a table so the user can catch surprises before anything loads.
 
+**Ask** the user whether to keep SAS read order:
+```
+Add a _SRC_ROW column with each row's SAS read order (file order, then row order)?
+SAS code that breaks ties by input order -- PROC SORT NODUPKEY, FIRST./LAST., RETAIN, LAG,
+_N_ -- can only be converted to give SAS's exact result if the tables keep it (the SAS
+assessment's behavior findings list those steps).
+1. Yes -- add _SRC_ROW
+2. No  -- load the SAS columns only (default)
+```
+Pass the answer as the `src_row` argument (TRUE / FALSE).
+
 ### Step 2: Route — one-time or ongoing?
 
 **Ask** the user:
@@ -128,7 +139,8 @@ CALL <DB>.<SCHEMA>.LOAD_SAS7BDAT(
   'append',                   -- default write mode
   NULL,                       -- per-table overrides (JSON) e.g. '{"ORDERS":"overwrite"}' or NULL
   FALSE,                      -- incremental? FALSE = load everything now
-  'latin-1'                   -- encoding for SAS strings (latin-1 is a safe default)
+  'latin-1',                  -- encoding for SAS strings (latin-1 is a safe default)
+  <SRC_ROW>                   -- TRUE = add _SRC_ROW (Step 1 answer); omit for FALSE
 );
 ```
 
@@ -140,6 +152,9 @@ one row per file to the control table.
 Run the verification queries in `references/testing.md` ("Verification queries"):
 table list, row counts vs. the control table, a `DESCRIBE TABLE` to confirm date/type
 conversion, and column comments (SAS labels). Report results to the user.
+
+With `src_row` TRUE every table also has `_SRC_ROW`; tell the user to keep it, because
+converted SQL ends tie-sensitive ORDER BYs with it to match SAS.
 
 **Halt:** One-time load complete. If the user later wants scheduling, go to Section B.
 
@@ -171,7 +186,7 @@ How should the Task run?
 ### B4. Deploy the Task
 
 **Edit** `assets/task_setup.sql` (stage, schema, warehouse, schedule, chosen trigger
-variant) and run it. It creates the Task calling `LOAD_SAS7BDAT(..., incremental=TRUE)`.
+variant, `<SRC_ROW>` from Step 1) and run it. It creates the Task calling `LOAD_SAS7BDAT(..., incremental=TRUE)`.
 The proc refreshes the stage's directory table at the start of each run, so the
 time-based variant needs no separate refresh task. The **stream-triggered** variant is
 the exception: its `WHEN SYSTEM$STREAM_HAS_DATA` gate is evaluated before the proc runs,
@@ -205,7 +220,7 @@ end-to-end.
 ## Stopping Points
 
 - ✋ Step 0: before altering the stage (directory table) — needs user approval
-- ✋ Step 1: after showing the file→table mapping — user confirms
+- ✋ Step 1: after showing the file→table mapping — user confirms, and answers the `_SRC_ROW` question
 - ✋ Step 2: one-time vs ongoing routing
 - ✋ A2 / B3: write mode (append vs overwrite) per table
 

@@ -9,7 +9,10 @@ walk_run(object_id="<object_id>", op="etl_validate")
 ```
 
 One call. It runs `scai test etl-validate --platform <platform> --check-env`
-first, then, only when every check passes, the comparison for this unit. Then
+first, then, only when every check passes, the comparison for this unit. The
+comparison binds the unit's sandbox pair when the step carries one (`etl_sandbox: true`). When
+the pair does not hold the package as on disk, it first pushes it there (`sandbox_object`); a failed push is the reply,
+with `before`: do what its `fix` says. Then
 it reads the stamp the comparison wrote (`codeStatus.validateEtlValidate`). A
 completed stamp records the task and returns the next step.
 
@@ -23,6 +26,8 @@ result. Each run executes both pipelines again and appends to their sinks.
 | The next step | Done: `walk_run` already recorded it. |
 | `failed`, `class=comparison` or `sql` | Recorded. `next` is the fix loop (`applyRules`, then `fixCode`): follow it. |
 | `failed`, `class=DEPENDENT_TABLE_MISSING` or `UNRESOLVED_BINDING_TOKEN` | Recorded; nothing ran, and the code was not shown wrong. Never edit code. See below. |
+| `failed`, `class=SOURCE_BUSY`, `ISOLATION_REFUSED` or `SOURCE_LAUNCH_FAILED` | Recorded; the source never ran, and the code was not shown wrong. Never edit code. Fix the cause the run names (or wait for the other validation), then `walk(action="goto", task="arrangeEtlData", reason=<what changed>)`. Still refused → `walk(action="escalate")` with the error. |
+| `failed`, `class=SOURCE_UNBINDABLE` | Terminal: the launch method cannot honour the unit's bindings. Never edit code, never retry or reset. `walk(action="escalate")` with the error. |
 | `failed`, `class=tooling` | Recorded. `next` names the stop: relay it. Do not edit code. |
 | `failed`, `class=production_run` | The tables matched, but the Snowflake re-run failed: not validated. `walk(action="escalate")` with `details.productionRun.error` from the `detail` file. |
 | `failed`, `failing_checks` | The pre-flight failed, so nothing was compared. `walk(action="escalate", cause="infra")` with the checks. |

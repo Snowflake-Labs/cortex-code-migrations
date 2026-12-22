@@ -22,16 +22,17 @@ end-to-end path is fully defined in `SKILL.md`.
 | Migration risks/anti-patterns | `anti-patterns/SKILL.md` |
 | Dynamic SQL patterns | `analyzing-sql-dynamic-patterns/SKILL.md` |
 | Conversion issues, EWI report, Jira ZIP | Parent input collection, then `conversion-issues/SKILL.md` |
-| SQL Server Extended Events, Teradata DBQL, or Redshift SYS_QUERY_HISTORY discovery | Parent input collection, then `workload-insights/SKILL.md` |
+| SQL Server Extended Events, Teradata DBQL, Redshift SYS_QUERY_HISTORY, or Vertica query_requests discovery | Parent input collection, then `workload-insights/SKILL.md` |
 | SSIS packages | `etl-assessment/SKILL.md` |
 | Informatica PowerCenter | `informatica-assessment/SKILL.md` |
+| IBM DataStage | `datastage-assessment/SKILL.md` |
 | Source → pipeline → target → report lineage | Parent input collection, then `data-lineage/SKILL.md` |
 
 Discovery triggers include `discovery`, `workload insights`, `query logs`,
-`extended events`, `xel`, `dbql`, `SYS_QUERY_HISTORY`, and `querylogs`. It
-accepts SQL Server `.xel` captures, Teradata DBQL metrics `.csv`, or Redshift
-`SYS_QUERY_HISTORY` metrics `.csv`; statement text is never a Teradata or
-Redshift input. With no files, route through the parent input collection so it
+`extended events`, `xel`, `dbql`, `SYS_QUERY_HISTORY`, `query_requests`, and
+`querylogs`. It accepts SQL Server `.xel` captures, Teradata DBQL metrics `.csv`,
+Redshift `SYS_QUERY_HISTORY` metrics `.csv`, or Vertica `query_requests` metrics
+`.csv`; statement text is never a Teradata, Redshift, or Vertica input. With no files, route through the parent input collection so it
 offers skip / existing files / later and shows the dialect-specific collection
 SQL.
 
@@ -76,7 +77,8 @@ scai assessment report \
   --plugin-version "<plugin_version>" \
   --project-dir "<project_dir>" \
   [--ssis-json "<path>" when SSIS succeeded] \
-  [--informatica-json "<path>" when Informatica succeeded: the JSON path `scai assessment etl generate` printed]
+  [--informatica-json "<path>" when Informatica succeeded: the JSON path `scai assessment etl generate` printed] \
+  [--datastage-json "<path>" when DataStage succeeded: the JSON path `scai assessment etl generate` printed]
 ```
 
 Leave `--output` unset so the CLI writes `assessment/report/index.html`, a zip
@@ -98,8 +100,9 @@ auto-discovers:
   artifacts
 - `assessment/json/sql_dynamic_analysis.json`
 - stable `artifacts/assessment/data-lineage.json`
-- newest `artifacts/assessment/etl/etl_assessment_analysis_*.json` (SSIS) or
-  `informatica_assessment_analysis_*.json` (Informatica), else the legacy
+- newest `artifacts/assessment/etl/etl_assessment_analysis_*.json` (SSIS),
+  `informatica_assessment_analysis_*.json` (Informatica) or
+  `datastage_assessment_analysis_*.json` (DataStage), else the legacy
   `assessment/ssis/` or `assessment/informatica/` file of an older project
 
 Only use explicit source flags to select nonstandard locations:
@@ -115,6 +118,7 @@ scai assessment report \
   --snowconvert-reports-dir "<path>" \
   --ssis-json "<path>" \
   --informatica-json "<path>" \
+  --datastage-json "<path>" \
   --output "<path>/report/index.html"
 ```
 
@@ -122,8 +126,9 @@ An explicitly supplied source overrides discovery. A partial assessment passes
 only available sources, but still passes `--project-dir`.
 
 The workload-insights artifact may come from SQL Server Extended Events, a
-Teradata DBQL metrics export, or a Redshift `SYS_QUERY_HISTORY` metrics export.
-Statement text is never a Teradata or Redshift input.
+Teradata DBQL metrics export, a Redshift `SYS_QUERY_HISTORY` metrics export, or
+a Vertica `v_monitor.query_requests` metrics export. Statement text is never a
+Teradata, Redshift, or Vertica input.
 
 ## Readiness-only topics
 

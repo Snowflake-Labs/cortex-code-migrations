@@ -67,9 +67,9 @@ with its output.
 
 ## 4. Push
 
-`walk_run(op="deploy")`, as etl.md says. Then:
+Push as etl.md "Push" says. Then:
 
-- No `raise` in the plan: `walk(action="done")`. The machine retries deploy.
+- No `raise` in the plan: `walk(action="done")`. The machine retries the failed task.
 - Any `raise`: the block now fails its task by name (`ssis0004_not_migrated`,
   `SSC-EWI-SSIS0004: <block> needs manual migration`), so the package cannot pass
   as if it ran. It still needs a person: `walk(action="escalate", cause="sql")`

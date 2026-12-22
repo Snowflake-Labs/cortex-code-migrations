@@ -31,7 +31,9 @@ using Snowflake.SnowConvert.EtlToDbt.DbtGeneration;
 /// both when the key is new, while the source applies its rows one at a time. The model keeps one
 /// input row per key: exact when the duplicates are identical, and otherwise the row kept is the
 /// first in the order of the written columns, not the source's row order (the representation has
-/// none). The same rule the engine's OLE DB Command translator applies to an update.
+/// none). The same rule the engine's OLE DB Command translator applies to an update. Not applied to
+/// an ODI IKM's MERGE (<see cref="AiFirstProducerIrHydrator.TargetWriteMode.OneRowPerKey"/> false):
+/// that MERGE is itself set-based, so the Snowflake MERGE already writes what it writes.
 /// </para>
 /// <para>
 /// SYNCHRONIZE, SCD2, COMBINATION. The engine has no strategy for these writes; the mart names a
@@ -43,10 +45,28 @@ using Snowflake.SnowConvert.EtlToDbt.DbtGeneration;
 /// empties the table on a run with no rows. The mart becomes incremental with a strategy that
 /// deletes the table's rows only when this run's batch is not empty, then appends the batch.
 /// </para>
+/// <para>
+/// UPDATE ONLY, DELETE ONLY (ODI). An IKM's UPDATE or DELETE on the writer's key: the engine's
+/// <c>update_only</c> (matching rows only, nothing inserted) and <c>delete_only</c> strategies.
+/// </para>
+/// <para>
+/// NO WRITE (ODI). A writer that can load no row (its required attributes are not insertable) keeps
+/// its mart for review, incremental so the table is never rebuilt, and selects no row.
+/// </para>
+/// <para>
+/// TRUNCATE THEN APPEND (ODI). An IKM's TRUNCATE or DELETE_ALL empties a table the target DDL
+/// already created, so a <c>table</c> rebuild (which drops and recreates it) is not the same write.
+/// The engine's append mart stays, made incremental, with a pre_hook that truncates the table.
+/// </para>
 /// </remarks>
 internal static class ProducerWriteModes
 {
   internal const string ReplaceIfRowsStrategy = "replace_if_rows";
+
+  internal const string TruncatePreHook = "truncate table if exists {{ this }}";
+
+  internal const string NoWriteComment =
+    "No row is written: the KM inserts no attribute a row needs (INSERT_INDICATOR cleared), so it loads none.";
 
   internal const string OneRowPerKeyComment =
     "One input row per key: the write applies each key once. Rows sharing a key that differ keep "
@@ -68,19 +88,46 @@ internal static class ProducerWriteModes
     switch (mode.Kind)
     {
       case AiFirstProducerIrHydrator.TargetWriteKind.Upsert:
-        return OneRowPerKey(mart, mode) with
+        return (mode.OneRowPerKey ? OneRowPerKey(mart, mode) : mart) with
         {
           Metadata = mart.Metadata with
           {
+            Materialization = DbtModelMaterialization.Incremental,
             IncrementalStrategy = "merge",
             UniqueKey = mode.KeyColumns.ToArray(),
             MergeUpdateColumns = mode.UpdateColumns.ToArray(),
           },
         };
 
+      case AiFirstProducerIrHydrator.TargetWriteKind.UpdateOnly:
+        macros.Add(IncrementalStrategyMacroFactory.CreateUpdateOnly());
+        return OneRowPerKey(mart, mode) with
+        {
+          Metadata = mart.Metadata with
+          {
+            Materialization = DbtModelMaterialization.Incremental,
+            IncrementalStrategy = "update_only",
+            UniqueKey = mode.KeyColumns.ToArray(),
+            MergeUpdateColumns = mode.UpdateColumns.ToArray(),
+          },
+        };
+
+      case AiFirstProducerIrHydrator.TargetWriteKind.DeleteOnly:
+        macros.Add(IncrementalStrategyMacroFactory.CreateDeleteOnly());
+        return mart with
+        {
+          Metadata = mart.Metadata with
+          {
+            Materialization = DbtModelMaterialization.Incremental,
+            IncrementalStrategy = "delete_only",
+            UniqueKey = mode.KeyColumns.ToArray(),
+            MergeUpdateColumns = null,
+          },
+        };
+
       case AiFirstProducerIrHydrator.TargetWriteKind.InsertOnly:
         macros.Add(IncrementalStrategyMacroFactory.CreateInsertOnly());
-        return OneRowPerKey(mart, mode) with
+        return (mode.OneRowPerKey ? OneRowPerKey(mart, mode) : mart) with
         {
           Metadata = mart.Metadata with
           {
@@ -121,6 +168,28 @@ internal static class ProducerWriteModes
           },
         };
 
+      case AiFirstProducerIrHydrator.TargetWriteKind.NoWrite:
+        return NoRow(mart) with
+        {
+          Metadata = mart.Metadata with
+          {
+            Materialization = DbtModelMaterialization.Incremental,
+            IncrementalStrategy = null,
+            UniqueKey = null,
+            MergeUpdateColumns = null,
+          },
+        };
+
+      case AiFirstProducerIrHydrator.TargetWriteKind.TruncateThenAppend:
+        return mart with
+        {
+          Metadata = mart.Metadata with
+          {
+            Materialization = DbtModelMaterialization.Incremental,
+            PreHook = TruncatePreHook,
+          },
+        };
+
       default:
         throw new InvalidOperationException($"unknown write mode {mode.Kind}");
     }
@@ -156,13 +225,47 @@ internal static class ProducerWriteModes
     };
   }
 
+  private static MartQueryForDbt NoRow(MartQueryForDbt mart)
+  {
+    var select = FinalSelect(mart, "no-write");
+
+    // A WHERE the engine wrote is replaced: no row passes either way.
+    var where = Sql.WhereClause(Sql.Eql(Sql.LiteralExpr(Sql.Literal(1)), Sql.LiteralExpr(Sql.Literal(0))))
+      .ApplyToComments(above: b => b.Add(Sql.LineComment(NoWriteComment)));
+    var existing = select.SelectBody.SelectBodyClauses.ToList();
+    var clauses = select.SelectBody.SelectBodyClauses.ToBuilder();
+    var at = existing.FindIndex(c => c is SqlWhereClause);
+    if (at >= 0)
+    {
+      clauses[at] = where;
+    }
+    else
+    {
+      clauses.Insert(existing.FindIndex(c => c is SqlFromClause) + 1, where);
+    }
+
+    var none = select.Copy(selectBody: select.SelectBody.Copy(selectBodyClauses: clauses.Build()));
+    return mart with { SqlQueryAst = mart.SqlQueryAst is SqlWithCte with ? with.Copy(statement: none) : none };
+  }
+
+  private static SqlSelect FinalSelect(MartQueryForDbt mart, string what) => mart.SqlQueryAst switch
+  {
+    SqlSelect bare => bare,
+    SqlWithCte { Statement: SqlSelect outer } => outer,
+    _ => throw new InvalidOperationException(
+      $"{what} needs the engine's SELECT, and the mart is {mart.SqlQueryAst.GetType().Name}"),
+  };
+
   private static MartQueryForDbt OneRowPerKey(MartQueryForDbt mart, AiFirstProducerIrHydrator.TargetWriteMode mode)
   {
-    if (mart.SqlQueryAst is not SqlSelect select)
+    // The final SELECT: a bare SELECT, or the outer SELECT of the engine's `WITH source_data AS (...) SELECT ...` (ODI).
+    var select = mart.SqlQueryAst switch
     {
-      throw new InvalidOperationException(
-        $"one-row-per-key needs the engine's SELECT, and the mart is {mart.SqlQueryAst.GetType().Name}");
-    }
+      SqlSelect bare => bare,
+      SqlWithCte { Statement: SqlSelect outer } => outer,
+      _ => throw new InvalidOperationException(
+        $"one-row-per-key needs the engine's SELECT, and the mart is {mart.SqlQueryAst.GetType().Name}"),
+    };
 
     var written = mart.Transformation.OutputColumns.Select(c => c.Name).ToList();
     var window = Sql.WindowFunctionExpr(
@@ -177,7 +280,8 @@ internal static class ProducerWriteModes
 
     var clauses = select.SelectBody.SelectBodyClauses.ToBuilder();
     clauses.Add(qualify);
-    return mart with { SqlQueryAst = select.Copy(selectBody: select.SelectBody.Copy(selectBodyClauses: clauses.Build())) };
+    var keyed = select.Copy(selectBody: select.SelectBody.Copy(selectBodyClauses: clauses.Build()));
+    return mart with { SqlQueryAst = mart.SqlQueryAst is SqlWithCte with ? with.Copy(statement: keyed) : keyed };
   }
 
   private static SqlEmit Sql => SqlEmit.Instance;

@@ -34,6 +34,10 @@ the object's own predicates. A `cover` list means cover mode. When the seed alre
   most 255 UTF-16 units, an emoji counting 2; a `CHAR` / `VARCHAR` / `NCHAR` / `NVARCHAR` with no width holds 1): SQL Server
   silently truncates a longer one and the converted `STRING` parameter does not, so the row cannot
   compare.
+- A parameter that sets how many times a loop runs (`WHILE @i <= @Count`, a cursor or nested loop that writes
+  a row per pass) is a **size**, not a value: keep it at most 10, and the product of nested sizes at most 100,
+  never a type limit or a production volume. Capture runs every row against the source under one time limit,
+  and a row-by-row loader at full size outlasts it.
 
 ## Work: four turns
 

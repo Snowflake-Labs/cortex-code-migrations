@@ -107,6 +107,10 @@ its walk moves past that task. Never re-run or fix the accepted task.
 When the user says an object cannot be validated (record it as NOT VALIDATED, never passed),
 relay it as `resolution="unvalidated"` at its verification task, never `guidance`: guidance
 lets the walker close the task, which then counts as validated.
+A table whose `validateData` compared schema and counts only (`error: uncompared`:
+no key, LOB columns only, or a column scope) takes the same answer at `validateData`.
+One answer's `where` may cover a whole wave of such tables, e.g. every parked
+`validateData` with `uncompared` the user accepted in one reply.
 
 Do not send an escalated object without an answer already on the row.
 `error="human"` has no failure transition, so it remains parked until its stamp
@@ -185,8 +189,8 @@ Escalations survive the session; read them instead of remembering them.
 ## Report
 
 Call `migration_status()` and report as [the parent skill](../../SKILL.md) does,
-plus autonomous outcomes: objects finished without intervention, open
-escalations, and unreviewed notes as object plus task only. Do not pass
+plus autonomous outcomes: objects finished without intervention and unreviewed
+notes as object plus task only. Do not pass
 `details=true` or quote SQL and choice text. Leave the notes for a person to
 review — never call `transition_status(status="review")`.
 
@@ -199,6 +203,10 @@ with `in_scope_all_waves` (the all-waves scope denominator) to report wave progr
 rather than presenting that wave's total as the migration's. Use board `doneCount`
 for claimed objects only; do not sum `stage_totals`, because an object appears once
 per cleared stage.
+
+End with a **Left** section: every object of the wave not done (`escalated`, parked,
+`blocked`, `errored`), one line each with why — its open ask, the object it waits on,
+the failed task. Never call the wave or the migration done while Left has a line.
 
 Build every confirmable line from the board. A child's `result` is a claim, not
 a finding. Attribute anything the board cannot confirm to the child. Do not

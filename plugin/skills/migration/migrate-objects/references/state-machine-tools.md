@@ -72,7 +72,7 @@ The authoritative contract is the `answerWith` field of
 | `skip_data` | Answers only a `migrateData` escalation. The table stays in scope with its structure deployed but no rows copied: `extensions.taskExclusions` excludes its `migrateData` and `validateData`, the walk continues, and each dependent gate follows its declared `onDependencyExcluded`. |
 | `needs_repair` | Leaves the object parked. It drops out of the open queue but still reads `needsHuman`, so it is never re-offered as work. A person's later answer at that task still settles the park (a hail_mary's does not). |
 | `mark_done` | Accepts a failed `validateData`, `validateView` or `runTests` as it is: the walk reads it as accepted, never passed, and moves on. A newer run or escalation on the task undoes it. Refused on any other task, and for an agent in the AIM app, where the user gives it on the escalation card. It settles a `needs_repair` park only where the task reads failed or completed; objects whose task has not run are listed under `notDone` and stay parked. |
-| `unvalidated` | At `captureBaseline`/`runTests`, `validateView`, or `validateEtl` only, with `reason`, and never from a hail_mary: nothing about the object can be tested (no observable output, a view no tool can compare or the test data never reaches, an ETL unit with no comparison pair). Those tasks read passed over, so `finish` needs no force; it counts as `unvalidated`, never tested or validated. |
+| `unvalidated` | At `generateTestCases`, `captureBaseline`/`runTests`, `validateData`, `validateView`, or `validateEtl` only, with `reason`, and never from a hail_mary: nothing about the object can be tested (no test case can be generated, no observable output, a table or view whose validation compared schema and counts only, a view no tool can compare or the test data never reaches, an ETL unit with no comparison pair). Those tasks read passed over, so `finish` needs no force; it counts as `unvalidated`, never tested or validated. |
 
 Who may answer: an interactive session directly. Under `subagent_mode`, the
 autonomous parent may relay an explicit user reply from its own conversation,
@@ -107,8 +107,12 @@ person's call only: refused for every agent under `subagent_mode`.
   cannot erase it. Does not park and does not stamp `runTests`.
 - The `runTests` status source joins `(code_unit_id, params_hash, target)`. `test_name` is display
   only and defaults to `source.name`.
+- It answers only a FAIL comparison: an ERROR or not-run case still fails `runTests`.
+  A run past only through acceptances reads `override_accepted`, never completed or
+  passed, in `migration_status`, the dashboard and the testing results.
 - With `require_independent_override_accept` in `plugin.yml` (on by default), it
-  is refused for the `runTests` walker that holds the claim, and refused without
+  is refused for the `runTests` walker or hail_mary that holds the claim, and when
+  the claims cannot be read; it is refused without
   an `agent_id` once `subagent_mode` is on. After the fix loop, spawn one
   `test_case_verifier` with fresh context for the object's remaining failing
   cases. Do not call `configure(subagent_mode=true)` for that: the latch is the
@@ -177,7 +181,7 @@ Under `subagent_mode` the parent session may call only `reset`, `escalate`, and
 | `my_objects_summary` | Interactive loop: claimed objects grouped by `(task, object_type)` with stable group `id`s (e.g. `task:table:deploy`), plus errored and done counts. The autonomous parent uses `my_objects_board` instead, because this mode names the current task. |
 | `my_objects_details` | One group. `group` is a task group id (`task:<object_type>:<task>`, or `task:<object_type>:<task>:<skill-file>` for a forked skill), `errored`, or `done`. A group carries the same `executor.skill` / `skillPath` pair as `next_task`. |
 | `my_objects_board` | The autonomous parent's board: one row per object (`objectId`, `displayName`, `type`, `agentId`, `bucket`, `flight`) with no task, reason, or asks. Field meanings are in [../autonomous/SKILL.md](../autonomous/SKILL.md) Step 2a. |
-| `next_objects` | Objects ready to claim. `limit` defaults to 5; `total_available` is the whole ready pool. Under `subagent_mode` open claims are hidden, and those with no walker whose walk can start come back as `leftover_claims`; harvested waiters whose walk can start again, with no relay wake coming, come back as `resume_waiters` (`agent_id`, `prompt`) to resume. |
+| `next_objects` | Objects ready to claim. `limit` defaults to 5; `total_available` is the whole ready pool. Under `subagent_mode` open claims are hidden, and those with no walker whose walk can start come back as `leftover_claims`; harvested waiters whose walk can start again, with no relay wake coming, come back as `resume_waiters` (`agent_id`, `prompt`) to resume. `status` is `ok` with work to hand out, `done` when nothing in the wave is ready or held (escalated, blocked and errored objects may remain), and `stalled` when open claims hide unfinished objects: `excluded_objects` names each with its `held_by` claims. A `stalled` wave is not complete. |
 | `next_task` | The next task and its executor for each of `object_ids`, as a `{ objectId: entry }` map. |
 | `escalations` | Every object parked on a human decision, project-wide and across sessions, oldest first, with `asks`, `causeClass`, `answered` rows, unreviewed `notes`, and `allNotes`. `details=true` restores decision and review fields; the autonomous parent never passes it. |
 | `task_views` | Debug: the resolver's per-task snapshot for `object_ids` ("why did it pick X?"). |

@@ -210,10 +210,19 @@ or a job that ended with no envelope at all — find out why before you say anyt
    a fix to the files it names) rather than a retry. Do not continue to the next step, and
    do not treat the import as done.
 
-**If the failure is `ADD0029` or `CVT0008` with a `Duplicate groups` entry in `error.details`**,
-the input defines the same object in more than one file and nothing was added. Go to
-[Duplicated objects](#duplicated-objects). Never add `--keep` or `--dedup keep-first` to get past it
-on your own.
+**If the import succeeded and `warnings` has a `CODE_ADD_DUPLICATE_OBJECTS_LEFT_OUT` entry**, the
+input defines the same object in more than one file. `success` is `true`, but the import is not
+complete. For an object the warning says was left out, the registry has no unit, so it is not
+converted or deployed, and a unit that reads it has a missing dependency. For an object the warning
+says has the unit in one copy (a table and a view of one name), the registry has a unit for that
+copy only, and the other copies have none. All the files are in `source/`. Do not report the import
+as done. Go to [Duplicated objects](#duplicated-objects). Never add `--keep` or `--dedup keep-first`
+to get past it on your own.
+
+**If the failure is `ADD0029` or `CVT0008` with a `Duplicate groups` entry in `error.details`**
+(an engine that stops on duplicates), the input defines the same object in more than one file and
+nothing was added. Go to [Duplicated objects](#duplicated-objects). Never add `--keep` or
+`--dedup keep-first` to get past it on your own.
 
 **If the failure is `ADD0007` after an earlier `scai code add` in this project failed**, and
 `migration_status` reports no registered code units, the files it lists are most likely what
@@ -232,10 +241,26 @@ run, and ask whether to keep it. The import is done; stop there.
 
 ### Duplicated objects
 
-`ADD0029` and `CVT0008` carry `error.details["Duplicate groups"]`: per object, its `id`, `database`,
+Start from the `CODE_ADD_DUPLICATE_OBJECTS_LEFT_OUT` warning. Its `message` lists each object that two
+or more files define: the type and id, then the files in `source/`, and the likely cause when the engine
+gives one. Two kinds of line:
+
+- **Left out.** The files only, in the engine's order. The engine made no unit for the object and chose
+  no copy.
+- **Has a unit.** "`<path>` has the unit; no unit for `<other paths>`". The engine made one unit, from
+  the first copy (a table and a view of one name), and the other copies have none. The object is not
+  resolved until the user says which copy is right.
+
+Every file stays in `source/`. Read the copies at those paths and the input layout to classify each
+group: the warning has no `databaseStatus` or `contentHash`, so an unknown database means that no copy's
+file or input path names one.
+
+An engine that stops on duplicates fails with `ADD0029` or `CVT0008` instead and adds nothing. Its
+`error.details["Duplicate groups"]` carries the evidence for you: per object, its `id`, `database`,
 `databaseStatus` (`unknown` when the copies collide only because no file named a database) and
 `copies`, each with `path` (in `source/`), `origin` (`input` or `project`), `inputs` (input file,
 `database`, `databaseSource`), `contentHash`, `lines` and `differingLines` against the first copy.
+
 Classify every group from that evidence and the input layout, then propose one action per group:
 
 | Situation | Evidence | Action |
@@ -252,13 +277,21 @@ Classify every group from that evidence and the input layout, then propose one a
 2. Ask with `ask_user_question`. The options must include **"These are different databases (assign
    databases)"** and **"These are environments of one system"**; offer **"Keep one copy"** only for
    groups classified S4, naming the copy for each.
-3. Apply the answer and rerun the same command:
+3. Apply the answer. After a warning, the files are already in `source/` and have no unit, so a rerun
+   alone does not choose a copy. With the user's answer as their consent, remove from `source/` only
+   the files the warning lists for the objects the answer covers (this is the one case where you delete
+   from `source/`, and you say so), then rerun the same command, without `--overwrite`, with the choice:
    - assign databases → Step 2b's `--database-map`;
    - keep one → `--keep <INPUT_PATH>` per object (the copy's `inputs[].path`, relative to the input
      root; `source/<path>` for a copy already in the project). Use `--dedup keep-first` only when
      the user explicitly chooses "keep the first file of every object".
 4. Report each file in `result.duplicatesSkipped` (`path`, `inputPaths`, `keptPath`,
    `keptInputPath`, `policy`) as left out, and `result.decisionRecord`, where the choice is kept.
+   A rerun that ends with no `CODE_ADD_DUPLICATE_OBJECTS_LEFT_OUT` warning resolved the group. If the
+   warning is still there, the group is not resolved: say which objects remain. An object that has a
+   unit in one copy stays in the warning until the user names the copy with `--keep` (the engine's own
+   copy too): it is not done because it has a unit, so ask which copy is right and do not report it as
+   imported without that answer.
 
 `ADD0030` means a `--keep` named no copy, two different copies, or would drop a copy the project
 already registered: show the reason and ask again. A `--keep not applied` entry in `error.details`
@@ -348,6 +381,7 @@ artifacts/BI/PowerBI/    Same relative layout as `source/BI/PowerBI/`
 | `ADD0026` database map rule matches no file | Fix the rule's pattern (relative to the input root) |
 | `ADD0033` database map rule is shadowed | An earlier rule takes all its files: put the narrower rule first |
 | `ADD0010: Source files must contain SC tags` | The arrange engine found no `/* <sc-...> */` boundary tags. For a **dbt project**, re-run with `--code-already-split` (required on every dbt add). For a non-dbt source, run Step 2 (`split_code`) first and pass the returned `artifacts/source_split/` path. |
+| `warnings` has `CODE_ADD_SHARED_SOURCE_FILES_REFUSED` (console: `⚠ Refused N file(s) with more than one object`, with `--code-already-split`) | Each source file must hold one object, so the registry left the files its `message` names out and added the rest. Rename each named file to end in `.script.sql` to add it as one script, or run Step 2 (`split_code`) to tag its objects and add without `--code-already-split`. |
 | No `.sql` files found after add | Verify input path contains valid SQL files |
 | Unexpected file arrangement | Check `artifacts/source_raw/` for the original copies |
 | `split_code` reports verification errors | Manually inspect flagged files; the tool lists each with its boundary and tag counts |

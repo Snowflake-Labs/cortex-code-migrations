@@ -25,7 +25,7 @@ class _Dir:
         if check == 'xfile':
             sc.check_xfile(files, rep, kw.get('tables'), kw.get('orch'))
         elif check == 'fidelity':
-            sc.check_fidelity(files, rep, str(self.path / 'sas'))
+            sc.check_fidelity(files, rep, str(self.path / 'sas'), kw.get('assessment'))
         else:
             getattr(sc, f'check_{check}')(files, rep)
         return [(f['rule'], f['severity']) for f in rep.findings]
@@ -273,13 +273,62 @@ class ConcatAndTieTests(unittest.TestCase):
         sas = "data x; set lib.a(keep=k rename=(k=j)) end=eof nobs=n; run;"
         self.assertEqual(rules('fidelity', {'sas/job.sas': sas, 'job.sql': "-- SAS: job.sas:L1-L1\nCREATE TABLE X AS SELECT * FROM A;\n"}), set())
 
-    def test_tie_warning_when_stateful_by_ordered_on_one_key(self):
-        body = "-- SAS: job.sas:L5-L10\nCREATE TABLE P AS SELECT * FROM A QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY pos) = 1;\n"
-        self.assertEqual(self._run(body), {'order_tie_unresolved'})
-        self.assertEqual(self._run(body.replace('ORDER BY pos', 'ORDER BY pos, _SRC_ROW')), set())
-
     def test_no_tie_warning_when_plain_sort(self):
         self.assertEqual(self._run("-- SAS: job.sas:L4-L4\nCREATE TABLE S AS SELECT * FROM A ORDER BY grp;\n"), set())
+
+
+def lint(sql):
+    return rules('lint', {'job.sql': sql})
+
+
+class OrderTieTests(unittest.TestCase):
+    def test_tied_window_orders_warn(self):
+        q = "CREATE TABLE P AS SELECT * FROM A QUALIFY ROW_NUMBER() OVER (PARTITION BY g ORDER BY pos) = 1;\n"
+        self.assertEqual(lint(q), {'order_tie_unresolved'})
+        self.assertEqual(lint(q.replace('ORDER BY pos', 'ORDER BY pos, _SRC_ROW')), set())
+        self.assertEqual(lint("-- ORDER: ORD_NODUPKEY keys=g,pos unique\n" + q), set())
+        inline = ("SELECT ROW_NUMBER() OVER (\n  PARTITION BY g\n  ORDER BY a, b  -- TIEBREAK: assumed a, b\n"
+                  ") AS rn FROM A;")
+        self.assertEqual(lint(inline), set())
+
+    def test_constant_and_missing_order(self):
+        self.assertEqual(lint("SELECT ROW_NUMBER() OVER (PARTITION BY g ORDER BY 1) AS rn FROM A;"),
+                         {'order_tie_unresolved'})
+        self.assertEqual(lint("SELECT ROW_NUMBER() OVER () AS n FROM A;"), {'order_tie_unresolved'})
+        self.assertEqual(lint("SELECT LAG(x) OVER (PARTITION BY g) FROM A;"), {'order_tie_unresolved'})
+
+    def test_running_sum_and_lists(self):
+        self.assertEqual(lint("SELECT SUM(x) OVER (PARTITION BY g ORDER BY d ROWS UNBOUNDED PRECEDING) FROM A;"),
+                         {'order_tie_unresolved'})
+        self.assertEqual(lint("SELECT SUM(x) OVER (PARTITION BY g) FROM A;"), set())
+        self.assertEqual(lint("SELECT RANK() OVER (ORDER BY x) FROM A;"), set())
+        self.assertEqual(lint("SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM A;"),
+                         {'order_tie_unresolved'})
+
+    def test_limit_without_order(self):
+        self.assertEqual(lint("SELECT * FROM A LIMIT 10;"), {'order_tie_unresolved'})
+        self.assertEqual(lint("SELECT * FROM A ORDER BY k LIMIT 10;"), set())
+        self.assertEqual(lint("CREATE TABLE E AS SELECT * FROM A LIMIT 0;"), set())
+
+
+class BehaviorMitigatedTests(unittest.TestCase):
+    FINDINGS = {'job.sas': [{'rule': 'ORD_NODUPKEY', 'family': 'ORD', 'severity': 'HIGH', 'line': 5},
+                            {'rule': 'NR_CLOCK', 'family': 'NR', 'severity': 'LOW', 'line': 9}]}
+
+    def _run(self, sql):
+        return rules('fidelity', {'sas/job.sas': STATEFUL, 'job.sql': sql}, assessment=self.FINDINGS)
+
+    def test_untagged_block_warns(self):
+        body = "-- SAS: job.sas:L5-L10\nCREATE TABLE P AS SELECT DISTINCT * FROM A;\n"
+        self.assertIn('behavior_finding_unmitigated', self._run(body))
+
+    def test_tag_or_src_row_answers_it(self):
+        body = "-- SAS: job.sas:L5-L10\n-- ORDER: ORD_NODUPKEY keys=grp,_SRC_ROW\nCREATE TABLE P AS SELECT * FROM A;\n"
+        self.assertNotIn('behavior_finding_unmitigated', self._run(body))
+
+    def test_low_findings_need_nothing(self):
+        body = "-- SAS: job.sas:L9-L9\nCREATE TABLE P AS SELECT * FROM A;\n"
+        self.assertNotIn('behavior_finding_unmitigated', self._run(body))
 
 
 class SelectionsTest(unittest.TestCase):

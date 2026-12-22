@@ -1,8 +1,11 @@
 # Deploy (ETL)
 
-Runs after convert (or `auditDbtQuality`), before `seedEtlTests`. Run the
-step's `run` as given (op `deploy`): `scai code deploy` creates the unit's
-helpers, dbt project(s) and orchestration task graph on Snowflake. The graph is
+Runs after convert (or `auditDbtQuality`), before `seedEtlTests`. When the
+project sets `etl_sandbox: true`, an SSIS unit runs it once instead, after
+`validateEtl` passed in the unit's sandbox pair, then `extractRules`.
+Run the step's `run` as given (op `deploy`): `scai code deploy` creates the
+unit's helpers, dbt project(s) and orchestration task graph in the shared
+databases. `walk finish` then drops the unit's pair, if it has one. The graph is
 created suspended; never `EXECUTE TASK` here.
 
 ## If deploy fails

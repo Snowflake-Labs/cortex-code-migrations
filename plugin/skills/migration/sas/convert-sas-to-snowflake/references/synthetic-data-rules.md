@@ -172,6 +172,7 @@ When the SAS code uses RETAIN, LAG, or running totals:
 | At least 4 rows per partition | Need enough rows to verify running totals, LAG(n), LEAD(n) |
 | Include partition boundary | At least 2 distinct partition values to test reset behavior |
 | Include NULL in retained column | SAS RETAIN ignores missing values (keeps previous) |
+| Plant ties (and number `_SRC_ROW`) | for each ORD finding, two rows equal on its keys but not on other columns; when the input has `_SRC_ROW`, set it 1..n in insert order |
 
 ## PROC FORMAT / Lookup Table Test Data
 

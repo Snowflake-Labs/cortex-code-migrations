@@ -432,7 +432,11 @@ fi
 
 # ---- STAGE 2: representation -------------------------------------------------------------------
 echo "-- stage 2: represent"
-if ! (cd "$FRAMEWORK" && python3 main.py "$TABLE" "$DOC" "$IR") >/dev/null 2>&1; then
+# main.py prints the whole IR; only the lines that state target table columns the mapping omits (from the
+# project's DDL, when AIFIRST_TESTBED_PROJECT names one) are kept, so a run shows whether that input was read.
+REPR_OUT=$( (cd "$FRAMEWORK" && python3 main.py "$TABLE" "$DOC" "$IR") 2>&1 ) && REPR_OK=1 || REPR_OK=0
+printf '%s\n' "$REPR_OUT" | grep '^target table columns:' | sed 's/^/   | /'
+if [ "$REPR_OK" -ne 1 ]; then
   echo "   FAILED: identification did not produce a representation" >&2
   rm -f "$IR" "$EMITLOG"
   # exit 1: hard fail — no usable IR / tree
@@ -445,14 +449,28 @@ echo "   ir: $(wc -c <"$IR" | tr -d ' ') bytes"
 # that is the only place a per-node translator failure is stated. Gate A (stage 3d) reads it to tell
 # "the translator threw on this element" apart from "nothing ever asked the translator about it" --
 # two causes of the same missing model that need different fixes.
+# --platform= hands the emitter the platform this table describes. The document extension alone
+# cannot: an ODI export is .xml, which the emitter otherwise reads as Informatica (U4).
 echo "-- stage 3: emit"
 if [ -n "$EMITTER_RUNTIME_ROOT" ] && [ -f "$EMITTER_HOST" ]; then
   echo "   emitter: $EMITTER_HOST (apphost on the runtime in $EMITTER_RUNTIME_ROOT)"
 else
   echo "   emitter: $EMITTER (dotnet)"
 fi
+# --target-ddl= hands the emitter the target tables' DDL the migration project holds
+# (<project>/source/database, where registration puts every table and index code unit), plus any
+# AIFIRST_TARGET_DDL paths (colon-separated). ODI resolves the update key a writer names to its
+# columns there; an unresolved name is stated in sink_writes.json and reported, never invented.
+TARGET_DDL_ARGS=()
+if [ -n "${AIFIRST_TESTBED_PROJECT:-}" ] && [ -d "$AIFIRST_TESTBED_PROJECT/source/database" ]; then
+  TARGET_DDL_ARGS+=( "--target-ddl=$AIFIRST_TESTBED_PROJECT/source/database" )
+fi
+IFS=':' read -r -a TARGET_DDL_EXTRA <<<"${AIFIRST_TARGET_DDL:-}"
+for d in "${TARGET_DDL_EXTRA[@]+"${TARGET_DDL_EXTRA[@]}"}"; do
+  [ -n "$d" ] && TARGET_DDL_ARGS+=( "--target-ddl=$d" )
+done
 rm -rf "$OUT"
-if ! run_emitter $EMIT_FLAGS "$IR" "$OUT" "$DOC" >"$EMITLOG" 2>&1; then
+if ! run_emitter $EMIT_FLAGS "--platform=$TABLE_PLATFORM" "${TARGET_DDL_ARGS[@]+"${TARGET_DDL_ARGS[@]}"}" "$IR" "$OUT" "$DOC" >"$EMITLOG" 2>&1; then
   echo "   FAILED: emission produced no usable tree" >&2
   sed -n '1,40p' "$EMITLOG" >&2
   rm -f "$IR" "$EMITLOG"
@@ -470,6 +488,10 @@ mine_testbed --ir "$IR"
 sed -n '/^orchestration:/,$p' "$EMITLOG" \
   | grep -E "^orchestration|^  container|^  dbt dir|^orch sql|^lineage rows|^  lineage|^issue rows|^element rows|^  report|^  WARN" \
   | sed 's/^/   | /'
+# What the producer changed in a model it rendered, which no other line of the converter log states:
+# a target expression it computed, a column it selected as a typed NULL, and the artifact that lists
+# them. Without these, a run that did not apply a rule and one that had nothing to apply read alike.
+grep -E '^  (read|computed|nulled) |^unmapped    :' "$EMITLOG" | sed 's/^/   | /'
 
 # ---- STAGE 3a: ETL.Elements metadata census ------------------------------------------------------
 # The producer writes graph nodes (and not-in-graph Unsupported). Native ETL.Elements also
@@ -509,14 +531,14 @@ else
       PRE_SIDECAR="$OUT.pre-sidecar"
       rm -rf "$PRE_SIDECAR"
       cp -a "$OUT" "$PRE_SIDECAR"
-      if ! (cd "$FRAMEWORK" && python3 main.py "$TABLE" "$DOC" "$IR") >/dev/null 2>&1; then
+      if ! (cd "$FRAMEWORK" && python3 main.py "$TABLE" "$DOC" "$IR") >"$SIDECAR_DIR/represent.log" 2>&1; then
         echo "   *** RE-REPRESENT FAILED — keeping first-pass IR/tree. Sidecar is on disk."
         echo "       See $SIDECAR_LOG"
         rm -rf "$PRE_SIDECAR"
         degraded=1
       else
         rm -rf "$OUT"
-        if ! run_emitter $EMIT_FLAGS "$IR" "$OUT" "$DOC" >"$EMITLOG" 2>&1; then
+        if ! run_emitter $EMIT_FLAGS "--platform=$TABLE_PLATFORM" "${TARGET_DDL_ARGS[@]+"${TARGET_DDL_ARGS[@]}"}" "$IR" "$OUT" "$DOC" >"$EMITLOG" 2>&1; then
           echo "   *** RE-EMIT FAILED — restoring first-pass tree. Sidecar is on disk."
           echo "       See $SIDECAR_LOG"
           rm -rf "$OUT"
@@ -566,13 +588,38 @@ if printf '%s\n' "$AIFILL" | grep -qE 'authoring[[:space:]]*:[[:space:]]*needed=
   degraded=1
 fi
 
+# A model-authored mart that omits a target column the mapping leaves unmapped, and that ai_fill could
+# not add (a UNION, a `*`), fails the deploy on that column. Not clean.
+if printf '%s\n' "$AIFILL" | grep -qE 'unmapped[[:space:]]*:[[:space:]]*added=[0-9]+[[:space:]]+unresolved=[1-9]'; then
+  echo "   *** A MODEL-AUTHORED MART OMITS AN UNMAPPED TARGET COLUMN and ai-fill could not add it."
+  degraded=1
+fi
+
+# ---- STAGE 3b2: cross-mapping reads the fill wrote stay ordered after their writers (ODI) ----------
+# The producer orders the reads it emits (cross_mapping_reads.json); a model ai_fill wrote can read a
+# table another mapping of the unit writes through a direct source() and lose that order. This adds
+# the missing depends_on lines. Before 3c, which declares the sources, and 3c1b/3c2, which trace refs.
+# Not applicable (exit 0) on any other platform. A read it cannot order without a cycle is degraded.
+echo "-- stage 3b2: cross-mapping read order"
+CMORDER=$(python3 "$HERE/cross_mapping_order.py" "$OUT" --platform "$TABLE_PLATFORM" 2>&1)
+CMORDER_RC=$?
+printf '%s\n' "$CMORDER" | sed 's/^/   /'
+if [ $CMORDER_RC -ne 0 ]; then
+  echo "   *** A CROSS-MAPPING READ IS LEFT UNORDERED — ordering it after its writer would close a"
+  echo "       cycle (or the pass could not run). Itemised above."
+  degraded=1
+fi
+
 # ---- STAGE 3c: declare the sources the models reference ------------------------------------------
 # One missing declaration was the difference between a tree that parses and one that does not.
 # MEASURED: `dbt parse` on an emitted Pentaho tree failed with exactly ONE error --
 # "Source 'raw.CUSTOMER' not found in project" -- and everything else parsed clean.
 echo "-- stage 3c: declare sources"
 for proj in $(find "$OUT" -name 'dbt_project.yml' -exec dirname {} \; 2>/dev/null); do
-  python3 "$HERE/emit_sources_yml.py" "$proj" "$DOC" || true
+  if ! python3 "$HERE/emit_sources_yml.py" "$proj" "$DOC" "$TABLE" "$IR"; then
+    echo "   FAILED: cannot declare dbt sources for $proj" >&2
+    exit 1
+  fi
 done
 
 # ---- STAGE 3c1: unit parameters -> var() in the shipped models -----------------------------------
@@ -611,7 +658,7 @@ python3 "$HERE/clock_postpass.py" "$OUT" --table "$TABLE" --doc "$DOC" 2>&1 | se
 #
 # Ordered BEFORE stage 4, which counts ObjectReferences rows out of the artifact.
 echo "-- stage 3c2: re-emit lineage over the filled tree"
-RELINEAGE=$(run_emitter --relineage "$IR" "$OUT" "$DOC" 2>&1)
+RELINEAGE=$(run_emitter --relineage "--platform=$TABLE_PLATFORM" "$IR" "$OUT" "$DOC" 2>&1)
 RELINEAGE_RC=$?
 printf '%s\n' "$RELINEAGE" | grep -E "^lineage rows|^  lineage|^  report|^  WARN" | sed 's/^/   /'
 if [ $RELINEAGE_RC -ne 0 ]; then
@@ -954,9 +1001,42 @@ for base, dirs, files in os.walk(sys.argv[1]):
 print(n)
 PY
 )
+# A ref() whose target model is not in the same dbt project cannot compile. With an export
+# whose source states no columns, the filter model came out as ref('stg_raw__NOT_FOUND'), the
+# tree exited 0 here, and the failure surfaced only at dbt compile on deploy. Counted per dbt project
+# (the directory above `models`), over every model in it; a ref to a model that exists is not counted.
+dangling_refs=$(python3 - "$OUT" <<'PY'
+import os, re, sys
+PRUNE = {"dbt_internal_packages", "target"}
+projects = {}
+for base, dirs, files in os.walk(sys.argv[1]):
+    dirs[:] = [d for d in dirs if d not in PRUNE]
+    parts = base.split(os.sep)
+    if "models" not in parts:
+        continue
+    proj = os.sep.join(parts[:parts.index("models")])
+    for f in files:
+        if f.endswith(".sql"):
+            projects.setdefault(proj, []).append(os.path.join(base, f))
+n = 0
+for proj, paths in projects.items():
+    known = {os.path.splitext(os.path.basename(p))[0] for p in paths}
+    for p in paths:
+        try:
+            sql = open(p, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        for ref in re.findall(r"ref\(\s*['\"]([^'\"]+)['\"]\s*\)", sql):
+            if ref not in known:
+                n += 1
+                print("   dangling ref() in %s: '%s' is not a model of its dbt project" % (os.path.relpath(p, sys.argv[1]), ref), file=sys.stderr)
+print(n)
+PY
+)
 echo "   files with blocking EWI      : $ewis"
 echo "   files with producer sentinel : $sentinels"
 echo "   models with NO columns       : $empty"
+echo "   dangling ref() to no model   : $dangling_refs"
 echo "   MODEL-AUTHORED (unverified)  : $authored   [tier 3: a model wrote the whole model body]"
 echo "   MODEL-ASSISTED (unverified)  : $assisted   [tier 2: the engine rendered it from a model-supplied payload]"
 
@@ -1323,7 +1403,7 @@ if command -v dbt >/dev/null 2>&1; then
 else
   echo "   dbt projects with SQL errors : (dbt not on PATH — UNCHECKED)"
 fi
-[ "$ewis" != "0" ] || [ "$sentinels" != "0" ] || [ "$empty" != "0" ] || [ "$authored" != "0" ] || [ "$assisted" != "0" ] || [ "$parse_fail" != "0" ] || [ "$sql_unverified" != "0" ] && degraded=1
+[ "$ewis" != "0" ] || [ "$sentinels" != "0" ] || [ "$empty" != "0" ] || [ "$dangling_refs" != "0" ] || [ "$authored" != "0" ] || [ "$assisted" != "0" ] || [ "$parse_fail" != "0" ] || [ "$sql_unverified" != "0" ] && degraded=1
 
 # ==================================================================================================
 # ---- STAGE 4d: STRUCTURAL INTEGRITY — DID THE IR REACH THE DBT? ----------------------------------
@@ -1367,7 +1447,7 @@ echo "-- stage 4d: structural integrity (did the IR reach the dbt?)"
 # --source feeds the SINKS class (Hop only): the document's table sinks, each of which some model
 # must write with its declared write mode.
 INTEGRITY=$(python3 "$HERE/integrity_gate.py" "$INTEGRITY_IR" "$OUT" \
-              --platform "$TABLE_PLATFORM" --source "$DOC" \
+              --platform "$TABLE_PLATFORM" --source "$DOC" --table "$TABLE" \
               --json "$(dirname "$INTEGRITY_IR")/integrity.json" 2>&1)
 INTEGRITY_RC=$?
 printf '%s\n' "$INTEGRITY" | sed 's/^/   /'

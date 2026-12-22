@@ -48,3 +48,8 @@ When identify/census finds an element the IR cannot represent, Stage 3a2 of the 
 `emit.py` hydrates `$kind` / columns, re-emits, then Stage 3b `ai_fill` writes any `ModelSql`.
 A sidecar already beside the document is consumed and not rewritten. Set
 `AIFIRST_SKIP_SIDECAR_PRODUCE=1` to keep the consume-only path (convert-ctrl / nosidecar).
+
+A `ModelSql` body reads a table of its own unit through the staging model the producer already
+emitted for it (`ref('stg_raw__<mapping>__<table>')`), never a new `source()`. Where the platform states cross-mapping reads, Stage 3b2
+(`cross_mapping_order.py`) then orders any read of a table another mapping writes after its writers
+(`-- depends_on`), and reports one it cannot order without a cycle (`cross_mapping_order.json`).

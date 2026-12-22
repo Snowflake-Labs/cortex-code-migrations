@@ -73,6 +73,8 @@ Usage:
                            [--emit-log FILE]
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -120,6 +122,16 @@ RULES = {
         "one element per <Node> element carrying a `ToolID` attribute. "
         "id = @ToolID, name = GuiSettings/@Plugin (fallback @ToolID), kind = GuiSettings/@Plugin. "
         "Connections and configuration children are NOT counted by this rule.",
+    ),
+    "odi": (
+        "odi.mapcomp.v1",
+        "one element per <Object> whose @class ends in `.SnpMapComp` (a logical mapping "
+        "component). Values are the text of its <Field name=...> children: id = "
+        "`SnpMapComp:` + IMapComp, name = Name, kind = TypeName (DATASTORE, FILTER, ...). "
+        "NOT counted: the SnpMapping itself (the unit of work), connector points (SnpMapCp), "
+        "connections (SnpMapConn, the link rule), attributes/expressions/properties, and the "
+        "whole physical design (SnpPhyNode, which is where the knowledge modules are named), "
+        "deployment specs, execution units and scenarios.",
     ),
 }
 
@@ -277,6 +289,48 @@ def count_alteryx(path):
     return out, []
 
 
+def _odi_fields(obj):
+    """<Field name=X>text</Field> -> {X: text}. A bare or CDATA `null` is the ODI serialiser's Java
+    null and is dropped, the same reading fieldtextdoc states; nothing else is interpreted."""
+    out = {}
+    for f in list(obj):
+        if _local(f.tag) != "Field":
+            continue
+        v = (f.text or "").strip()
+        if v and v != "null":
+            out[f.get("name")] = v
+    return out
+
+
+def _odi_class(obj):
+    return (obj.get("class") or "").rsplit(".", 1)[-1]
+
+
+def count_odi(path: str) -> tuple[list[Element], list[str]]:
+    """Independent count of ODI logical mapping components from the Smart Export XML.
+
+    Deliberately does NOT go through fieldtextdoc/identify: those are the projection the sweep
+    queries. The rule needs only the record's class and three of its Field texts.
+    """
+    root = ET.parse(path).getroot()
+    out = []
+    names = {}
+    for e in root.iter():
+        if _local(e.tag) != "Object" or _odi_class(e) != "SnpMapComp":
+            continue
+        f = _odi_fields(e)
+        eid = f'SnpMapComp:{f.get("IMapComp")}'
+        out.append(Element(eid, f.get("Name"), f.get("TypeName") or "Unknown",
+                           f'Object[@class=SnpMapComp][IMapComp={f.get("IMapComp")}][IOwnerMapping={f.get("IOwnerMapping")}]'))
+        names.setdefault(norm(f.get("Name")), set()).add(f.get("IOwnerMapping"))
+    caveats = []
+    dup = sorted(n for n, owners in names.items() if len(owners) > 1)
+    if dup:
+        caveats.append(
+            f'NOTE: component Name is unique inside its mapping, not inside the document, and these Names occur in more than one mapping: {", ".join(dup)}. The IR is matched on id first and Name second, so for these a Name match may land on the other mapping\'s node. Read the element list below before trusting the matches.')
+    return out, caveats
+
+
 COUNTERS = {
     "SqlServerIntegrationServices": count_ssis,
     "InformaticaPowerCenter": count_informatica,
@@ -284,6 +338,7 @@ COUNTERS = {
     "ApacheHop": count_hop,
     "IbmInfoSphereDataStage": count_datastage,
     "alteryx": count_alteryx,
+    "odi": count_odi,
 }
 
 

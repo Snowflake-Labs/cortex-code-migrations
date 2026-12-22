@@ -20,6 +20,11 @@ project's SQL actually reads, read off the bytes -- and leaves resolution + the 
 call to the agent driving the skill, the same division convert/etl-aifirst/SKILL.md Step 2 already
 uses for the CUR-write decision itself.
 
+SEQUENCES (only when a model draws from one; other reports are unchanged). A column drawn from a sequence reads `<schema>.<sequence>.NEXTVAL` in the model SQL. The
+sequence is its own unit, so the draw is a dependency: a model deployed before its sequence exists
+fails at run time. They are reported under `sequences` (`schema` is null for an unqualified draw), read
+off the same bytes as the `source()` calls.
+
 WHAT IT DOES NOT REPORT: `ref()` calls. This emitter names models after the source document's own
 node ids (`remediation_brief.py` notes models are named like `int_m_5`), so a `ref()` between two
 models of the SAME emitted project is intra-unit structure, not a dependency on another registered
@@ -39,7 +44,14 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import dbt_sources  # noqa: E402
 from gate_b import GateBError, find_project, parse_model  # noqa: E402
+from source_sql import sequence_draws  # noqa: E402
+
+
+def sequence_draw_pairs(sql_text: str) -> list[dict[str, str]]:
+    """The `{"schema", "sequence"}` pairs a model draws from; see `source_sql.sequence_draws`."""
+    return [{"schema": schema, "sequence": seq} for schema, seq in sequence_draws(sql_text)]
 
 
 def declared_schemas(project_dir):
@@ -47,7 +59,8 @@ def declared_schemas(project_dir):
 
     `emit_sources_yml.py` writes `schema:` only when the source document itself qualifies the
     table, so a declared schema is the document's fact, not a guess. A `sources.yml` the engine
-    wrote (no SSC-AI-FIRST-GENERATED marker) is not read: its layout is not ours to parse.
+    wrote (no SSC-AI-FIRST-GENERATED marker) is not read: its layout is not ours to parse. The file
+    is read as YAML (dbt_sources), so a quoted scalar or a trailing comment means what dbt reads.
     """
     path = os.path.join(project_dir, "models", "sources.yml")
     try:
@@ -57,14 +70,8 @@ def declared_schemas(project_dir):
         return {}
     if "SSC-AI-FIRST-GENERATED" not in text:
         return {}
-    schemas = {}
-    current = None
-    for line in text.splitlines():
-        if line.startswith("  - name: "):
-            current = line[len("  - name: "):].strip()
-        elif current and line.startswith("    schema: "):
-            schemas[current] = line[len("    schema: "):].strip()
-    return schemas
+    return {str(s["name"]): str(s["schema"]) for s in dbt_sources.load_sources(path) or ()
+            if s.get("name") is not None and s.get("schema") is not None}
 
 
 def collect_sources(project_dir):
@@ -91,6 +98,8 @@ def collect_sources(project_dir):
             model = os.path.splitext(f)[0]
             rel = os.path.relpath(path, project_dir)
             per_model[model] = {"sql_file": rel, "refs": facts["refs"], "sources": facts["sources"]}
+            if draws := sequence_draw_pairs(text):
+                per_model[model]["sequences"] = draws
             refs.update(facts["refs"])
             for s in facts["sources"]:
                 name, table = s.split(".", 1)
@@ -113,19 +122,24 @@ def main(argv):
         return 1
 
     sources, intra_project_refs, per_model = collect_sources(project_dir)
+    sequences = sorted({(d["schema"], d["sequence"]) for m in per_model.values() for d in m.get("sequences", [])},
+                       key=lambda d: (d[0] or "", d[1]))
     report = {
         "project": os.path.relpath(project_dir, out_root),
         "sources": [{"schema": s, "table": t} for s, t in sources],
         "intra_project_refs": intra_project_refs,
         "models": per_model,
     }
+    if sequences:
+        report["sequences"] = [{"schema": s, "sequence": q} for s, q in sequences]
     os.makedirs(os.path.dirname(report_path), exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, sort_keys=True)
         fh.write("\n")
 
-    print("lineage        : %d external source(s) across %d model(s) -> %s" % (
-        len(sources), len(per_model), report_path))
+    sequence_note = f", {len(sequences)} sequence(s)" if sequences else ""
+    print(f"lineage        : {len(sources)} external source(s){sequence_note} "
+          f"across {len(per_model)} model(s) -> {report_path}")
     return 0
 
 

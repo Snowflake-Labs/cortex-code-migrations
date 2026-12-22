@@ -19,7 +19,8 @@ AS
         'append',        -- default write mode for ongoing
         NULL,            -- per-table overrides JSON, or NULL
         TRUE,            -- incremental: only load new/changed files
-        'latin-1'
+        'latin-1',
+        <SRC_ROW>        -- TRUE = add _SRC_ROW (SAS read order), as answered in SKILL.md Step 1
     );
 
 ALTER TASK <DB>.<SCHEMA>.LOAD_SAS7BDAT_TASK RESUME;
@@ -49,7 +50,7 @@ ALTER TASK <DB>.<SCHEMA>.LOAD_SAS7BDAT_TASK RESUME;
 --     BEGIN
 --         ALTER STAGE <DB>.<SCHEMA>.<STAGE> REFRESH;
 --         CALL <DB>.<SCHEMA>.LOAD_SAS7BDAT(
---             '@<DB>.<SCHEMA>.<STAGE>', '<DB>.<SCHEMA>', 'append', NULL, TRUE, 'latin-1');
+--             '@<DB>.<SCHEMA>.<STAGE>', '<DB>.<SCHEMA>', 'append', NULL, TRUE, 'latin-1', <SRC_ROW>);
 --         -- Advance the stream offset so it stops firing until the next new file.
 --         CREATE OR REPLACE TEMP TABLE _sas_stream_drain AS
 --             SELECT * FROM <DB>.<SCHEMA>.SAS_DIR_STREAM;

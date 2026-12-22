@@ -145,9 +145,9 @@ A child returning `refused to reclaim … live Cortex walker` met the object's o
 
 Headless: ending the turn kills every child. **Top off, then wait.** Do not start a wait while leftovers or free slots remain. Helpers (`cur_reconciler`, `test_case_verifier`, `task_invalidator`, `sandbox_specialist`, `edge_cases`, `business_logic`, `data_driven`, `speculative_fixer`) do not occupy slots — do not poll them. `hail_mary` is a walker: it occupies a slot and stamps `flight`.
 
-A `Background agent finished` line, a Monitor `wake up <parent session id>`, and a `hub(mode="wait")` return mean re-read 2a/2b.
+A `Background agent finished` line, a Monitor `wake up <parent session id>`, and a `hub(mode="wait")` return (`refill` too) mean re-read 2a/2b.
 
-Wait once after every free slot is filled: `hub(mode="wait", confirm=true, cursor=<last>, timeout_secs=60)`, then 2a/2b. It returns once a walker finishes or completes a task another object waits on; keep its `cursor` for the next wait. Without `confirm=true` it does not block. Never `bash sleep`.
+Wait once after every free slot is filled: `hub(mode="wait", confirm=true, cursor=<last>, timeout_secs=60)`, then 2a/2b. It returns once a walker finishes or completes a task another object waits on; keep its `cursor`. Without `confirm=true` it does not block. Never `bash sleep`.
 
 Arm **one** Monitor for the wave: `orchestrator_watch.watch_command` from `configure`, `hub(mode="status")`, or `job_status(monitor=true)`, `persistent: true`. Each line is an instruction.
 
@@ -208,12 +208,12 @@ Never while `flight` is `running`/`idle`, the object is `waiting`, a helper for 
 
 The loop ends when all four hold:
 
-- nothing in flight (`walkerRunning` is 0, `hailMaryRunning` is 0, no `flight=idle`, and no object `waiting` on a relay job),
+- nothing in flight (`walkerRunning` and `hailMaryRunning` are 0, no `flight=idle`, no object `waiting` on a relay job),
 - the board has no `ready` objects (`escalated` / `blocked` do not block termination),
 - `next_objects`, `leftover_claims` and `resume_waiters` are empty,
 - every remaining object is `escalated`, `blocked`, `done`, `errored`, or out of scope.
 
-Do not send hail_mary to satisfy 2f when `hailMaryMode` is `on`. When `full`, remaining `escalated` rows that have not had a hail_mary send (and are not in the never-while list) are still work — dispatch them before stop. After hail_mary `needs_repair` / `refused`, that object may stay escalated.
+Do not send hail_mary to satisfy 2f when `hailMaryMode` is `on`. When `full`, remaining `escalated` rows that have not had a hail_mary send (and are not in the never-while list) are still work: dispatch them before stop. After hail_mary `needs_repair` / `refused`, that object may stay escalated.
 
 Credential / OAuth expiry is not a human question — the run cannot continue until the owner refreshes auth.
 
@@ -221,19 +221,20 @@ A `ready` object with nothing in flight: dispatch it or park it, never report ar
 
 A refused `finish` parks the object like any other (2e); it never stops the wave. Never ask the user to switch to interactive mode to close it, and once they say to keep going, do not ask again.
 
-Then Step 3. If `escalated` rows remain or `openCount` is non-zero, say so — the run finished, the wave did not.
+Then Step 3. If `escalated` rows remain, `openCount` > 0 or `next_objects` is `stalled`, say so: the run ended, not the wave.
 
 ## Step 3: Report
 
-Call `migration_status()` and report as [../SKILL.md](../SKILL.md) Step 3 does, plus: objects finished without intervention, objects escalated (open asks), unreviewed notes as **object + task** only (do not pass `details=true`; do not quote SQL or choice text), left for the person to review — never call `transition_status(status="review")`. Also: subagents dispatched, remediated tasks reset, and outcomes stamped by an agent because the machine could not observe them.
+Call `migration_status()` and report as [../SKILL.md](../SKILL.md) Step 3 does, plus: objects finished without intervention, unreviewed notes as **object + task** only (do not pass `details=true`; do not quote SQL or choice text), left for the person to review — never call `transition_status(status="review")`. Also: subagents dispatched, remediated tasks reset, and outcomes stamped by an agent because the machine could not observe them.
 
-A stage count is not a done count. Take the finished number from the
-`migration_status()` you already called — `objects_done` — and leave `stage_totals`
-out of it: an object can be deployed, data-migrated, and still not finished, so
-adding stage counts together counts one object several times. `objects_done` covers
-the active wave, so when the status payload carries a `wave`, name it and
-`in_scope_all_waves` rather than presenting that wave's total as the migration's;
-`doneCount` on `my_objects_board` counts only what you hold a claim on.
+Take the finished count from that call's `objects_done`, never `stage_totals`: an
+object deployed and data-migrated may be unfinished, and a sum counts it twice.
+`objects_done` covers the active wave: name its `wave` with
+`in_scope_all_waves`, not as the migration's total. Board `doneCount` counts only your claims.
+
+End with a **Left** section: every object of the wave not done (`escalated`, parked,
+`blocked`, `errored`), one line each with why — its open ask, the object it waits on,
+the failed task. Never call the wave or the migration done while Left has a line.
 
 Build every line the board can confirm from the board. If you cannot tell how many resets there were, say what you saw instead of a number.
 

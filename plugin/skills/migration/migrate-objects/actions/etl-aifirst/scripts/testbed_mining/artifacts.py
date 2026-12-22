@@ -20,9 +20,14 @@ seam: whoever knows the SQL-side tables hands them in; mining only asks `contain
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import re
-from collections.abc import Iterable
+import sys
+import tempfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,8 +44,15 @@ from testbed_mining.model import (
 )
 from testbed_mining.types import TypeInfo
 
+# fcntl is POSIX-only; importing it on Windows fails before anything runs.
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 MANIFEST_NAME = "testbed-mining.json"
 CUR_HINTS_NAME = "testbed-cur-hints.json"
+PLACED_NAME = "testbed-placed.json"
 ARTIFACT_SUFFIX = ".testbed.json"
 
 
@@ -60,6 +72,21 @@ def name_parts(name: str) -> tuple[str, ...]:
     return tuple(
         next(p for p in groups if p).strip().lower() for groups in parts if any(groups)
     )
+
+
+# Where the SQL-DDL conversion writes its per-object artifacts under a project
+# (`artifacts/database/<SCHEMA>/table/<T>/testbed/<T>.testbed.json`). Mining's own TABLE output
+# lands under `artifacts/tables/`, so scanning only this tree never suppresses our own files.
+PROJECT_DDL_ARTIFACT_DIRS = ("artifacts/database",)
+
+
+def project_table_artifact_dirs(project_root: Path) -> list[Path]:
+    """The project's SQL-DDL artifact trees that exist; the default `ExistingTables` scan."""
+    return [
+        Path(project_root) / d
+        for d in PROJECT_DDL_ARTIFACT_DIRS
+        if (Path(project_root) / d).is_dir()
+    ]
 
 
 class ExistingTables:
@@ -92,14 +119,15 @@ class ExistingTables:
         merged._names = self._names + other._names
         return merged
 
-    def contains(self, identity: TableIdentity) -> bool:
+    def _matches(self, identity: TableIdentity) -> list[list[str]]:
         # A fallback identity is the reading element's name, not a table; it can't collide with DDL.
         if identity.is_fallback:
-            return False
+            return []
         mined = name_parts(identity.name)
         if not mined:
-            return False
+            return []
         db = identity.database.lower() if identity.database else None
+        found = []
         for known in self._names:
             n = min(len(known), len(mined))
             if known[-n:] != mined[-n:]:
@@ -112,8 +140,24 @@ class ExistingTables:
                 and known[-3] != db
             ):
                 continue
-            return True
-        return False
+            found.append(known)
+        return found
+
+    def ambiguous_schemas(self, identity: TableIdentity) -> list[str]:
+        """Schemas an unqualified mined name matches when there is more than one, else [].
+
+        Such a name cannot be pinned to one DDL table, so it is mined rather than suppressed.
+        """
+        if len(name_parts(identity.name)) != 1:
+            return []
+        schemas = sorted(
+            {known[-2] for known in self._matches(identity) if len(known) >= 2}
+        )
+        return schemas if len(schemas) > 1 else []
+
+    def contains(self, identity: TableIdentity) -> bool:
+        """Whether an authoritative DDL table is this mined table (never for an ambiguous name)."""
+        return bool(self._matches(identity)) and not self.ambiguous_schemas(identity)
 
 
 def _slug(name: str) -> str:
@@ -301,8 +345,19 @@ def write_artifacts(
             package_artifact(result.package, qualify_with_database),
             "PACKAGE",
         )
+    not_suppressed: list[dict] = []
     for table in result.tables:
         name = table.identity.rendered(qualify_with_database)
+        schemas = existing.ambiguous_schemas(table.identity)
+        if schemas:
+            not_suppressed.append(
+                {
+                    "object": name,
+                    "reason": f"ambiguous: {name} in schemas {', '.join(schemas)}",
+                    "schemas": schemas,
+                    "origin": table.origin,
+                }
+            )
         if existing.contains(table.identity):
             suppressed.append(
                 {
@@ -321,6 +376,7 @@ def write_artifacts(
         "qualify_with_database": qualify_with_database,
         "artifacts": written,
         "suppressed_tables": suppressed,
+        "not_suppressed_tables": not_suppressed,
         "diagnostics": result.diagnostics,
     }
     if result.context:
@@ -370,7 +426,120 @@ def write_cur_hints(root: Path, written: list[dict]) -> Path:
     return path
 
 
+def _document_of(mining_root: Path) -> str | None:
+    """The SHA-256 of the mined document's bytes, or None when it is not a readable file."""
+    manifest_path = mining_root / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return None
+    document = json.loads(manifest_path.read_text(encoding="utf-8")).get("document")
+    if not document or not Path(document).is_file():
+        return None
+    digest = hashlib.sha256()
+    try:
+        with open(document, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _read_placed(project_root: Path) -> dict[str, str]:
+    """The placed ledger; an unreadable or malformed one counts as empty."""
+    path = project_root / "artifacts" / PLACED_NAME
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return ledger if isinstance(ledger, dict) else {}
+
+
+def _write_placed(project_root: Path, ledger: dict[str, str]) -> None:
+    path = project_root / "artifacts" / PLACED_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Write beside it and rename over it, so a crash never leaves a half-written ledger.
+    fd, temp = tempfile.mkstemp(
+        prefix=f".{PLACED_NAME}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ledger, indent=2) + "\n")
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+@contextlib.contextmanager
+def _placed_lock(project_root: Path) -> Iterator[None]:
+    """Exclusive per-project lock around placement and its ledger read/modify/replace.
+
+    Mining runs into one project may run at once, in threads or processes. Every open
+    of the lock file is its own lock owner, so threads serialize as processes do.
+    POSIX uses fcntl.flock; Windows locks the file's first byte with msvcrt.locking.
+    """
+    lock_path = project_root / "artifacts" / f".{PLACED_NAME}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # "w" truncates, which a held Windows byte lock rejects: open for update there.
+    mode = "a+b" if sys.platform == "win32" else "w"
+    with open(lock_path, mode) as lf:
+        if sys.platform == "win32":
+            lf.seek(0)
+            if lf.read(1) == b"":
+                lf.write(b"\0")
+                lf.flush()
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+
+
 def place_for_cur(mining_root: Path, project_root: Path) -> list[dict]:
+    """See below; also drops a project copy an earlier run placed for a now-suppressed table.
+
+    A copy is dropped only when the project's placed ledger says it was mined from a document
+    with this root's content: another root can place the same table name from another database.
+    The project lock covers the whole placement, so concurrent runs lose no ledger entry."""
+    mining_root = Path(mining_root)
+    project_root = Path(project_root)
+    document = _document_of(mining_root)
+    with _placed_lock(project_root):
+        _drop_suppressed(mining_root, project_root, document)
+        return _place_for_cur(mining_root, project_root, document)
+
+
+def _drop_suppressed(
+    mining_root: Path, project_root: Path, document: str | None
+) -> None:
+    manifest_path = mining_root / MANIFEST_NAME
+    if manifest_path.is_file() and document:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        placed = _read_placed(project_root)
+        changed = False
+        for s in manifest.get("suppressed_tables", []):
+            slug = _slug(s["object"])
+            rel = f"{cur_pointer('TABLE', slug)}/testbed/{slug}{ARTIFACT_SUFFIX}"
+            stale = project_root / rel
+            if placed.get(rel) == document and stale.is_file():
+                stale.unlink()
+                del placed[rel]
+                changed = True
+        if changed:
+            _write_placed(project_root, placed)
+
+
+def _place_for_cur(
+    mining_root: Path, project_root: Path, document: str | None
+) -> list[dict]:
     """Copy mined objects into the project layout convert/init resolve.
 
     packages/<slug>/testbed/*.json -> <project>/artifacts/etl/<slug>/testbed/
@@ -380,11 +549,15 @@ def place_for_cur(mining_root: Path, project_root: Path) -> list[dict]:
     project_root = Path(project_root)
     hints_path = mining_root / CUR_HINTS_NAME
     if hints_path.is_file():
-        pointers = json.loads(hints_path.read_text(encoding="utf-8")).get("pointers", [])
+        pointers = json.loads(hints_path.read_text(encoding="utf-8")).get(
+            "pointers", []
+        )
     else:
         manifest = json.loads((mining_root / MANIFEST_NAME).read_text(encoding="utf-8"))
         write_cur_hints(mining_root, manifest.get("artifacts", []))
-        pointers = json.loads(hints_path.read_text(encoding="utf-8")).get("pointers", [])
+        pointers = json.loads(hints_path.read_text(encoding="utf-8")).get(
+            "pointers", []
+        )
     placed = []
     for p in pointers:
         src_dir = mining_root / p["mining_path"] / "testbed"
@@ -400,4 +573,8 @@ def place_for_cur(mining_root: Path, project_root: Path) -> list[dict]:
     dest_hints = project_root / "artifacts" / CUR_HINTS_NAME
     dest_hints.parent.mkdir(parents=True, exist_ok=True)
     dest_hints.write_bytes(hints_path.read_bytes())
+    if document:
+        ledger = _read_placed(project_root)
+        ledger.update({f: document for p in placed for f in p["project_files"]})
+        _write_placed(project_root, ledger)
     return placed

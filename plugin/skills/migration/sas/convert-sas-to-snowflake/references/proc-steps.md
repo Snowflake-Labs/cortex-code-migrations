@@ -32,10 +32,11 @@ RUN;
 **Snowflake (CRITICAL: use explicit column list, NOT SELECT *):**
 ```sql
 -- CORRECT: explicit column list excludes helper column
+-- ORDER: ORD_NODUPKEY keys=customer_id,_SRC_ROW (SAS keeps the first row in input order)
 CREATE TABLE deduped AS
 SELECT col1, col2, col3, customer_id
 FROM (
-  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY 1) AS rn
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY <inherited sort keys>, _SRC_ROW) AS rn
   FROM input
 )
 WHERE rn = 1;
@@ -49,12 +50,14 @@ If the source is a TEMPORARY TABLE, the deduplicated output MUST also be TEMPORA
 ```sql
 CREATE OR REPLACE TEMPORARY TABLE deduped AS
 SELECT col1, col2 FROM (
-  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY 1) AS rn
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY _SRC_ROW) AS rn
   FROM temp_input
 ) WHERE rn = 1;
 ```
 
-**PROC SORT stability:** SAS PROC SORT is stable (preserves original order for ties). If downstream logic depends on first/last row selection within ties, add deterministic ORDER BY columns.
+**PROC SORT stability:** SAS PROC SORT is stable (ties keep input order; `NOEQUALS` drops that). When
+the inputs have `_SRC_ROW`, carry it through and end every downstream ORDER BY with it; otherwise tag
+the chosen key `-- TIEBREAK:` (conversion-rules.md, Row Order).
 
 **NODUPKEY dedup rules:**
 - Do NOT add deduplication unless SAS explicitly uses NODUPKEY or NODUPREC

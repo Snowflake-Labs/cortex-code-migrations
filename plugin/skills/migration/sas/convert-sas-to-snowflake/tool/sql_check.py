@@ -15,12 +15,13 @@ Subcommands
   scan      statements whose first token cannot begin a Snowflake statement (a block comment
             closed early -- Snowflake block comments do not nest -- or SAS left in the code)
   lint      Snowflake constraints verified against a live account, plus type casts that carry
-            no `-- TYPE:` reason (see conversion-rules.md, Type Traps)
+            no `-- TYPE:` reason (see conversion-rules.md, Type Traps), and ordered windows /
+            LIMIT whose result can change when rows tie (no ORDER BY, constant, no _SRC_ROW)
   xfile     names consumed under one qualifier and produced under another, CALL arity that
             matches no definition, stub procedures shadowing real ones, procedures nothing calls
   fidelity  per `-- SAS: <file>:L<a>-L<b>` anchor, join types, DISTINCT, anti-joins and
             concatenations compared with the SAS lines the block claims to translate;
-            warns when a single-key ORDER BY replaces a RETAIN/FIRST./LAST. step (tie order)
+            with --assessment, warns when a behavior finding's SQL block carries no tag
 """
 
 import argparse
@@ -334,6 +335,100 @@ def _star_args_outside_select(code):
     return hits
 
 
+# Window functions whose value depends on which tied row comes first.
+_ORDERED_FNS = {'ROW_NUMBER', 'FIRST_VALUE', 'LAST_VALUE', 'NTH_VALUE', 'LAG', 'LEAD'}
+# Comment tags that answer a tie (sas/references/behavior-risk-rules.md, Conversion tags).
+_ORDER_TAG = re.compile(r'\b(?:ORDER|TIEBREAK|NONREPRODUCIBLE|SAS_DEFECT_SUSPECTED):')
+_CONST_KEY = re.compile(r"\s*(?:\d+|NULL|'[^']*'|\(\s*SELECT\s+(?:NULL|\d+)\s*\))\s*", re.I)
+
+
+def _balanced(code, open_pos):
+    """Index just past the ')' matching code[open_pos] == '('."""
+    depth = 0
+    for k in range(open_pos, len(code)):
+        depth += (code[k] == '(') - (code[k] == ')')
+        if depth == 0:
+            return k + 1
+    return len(code)
+
+
+def _fn_before(code, over_pos):
+    """Name of the function call ``f(...)`` that ends right before OVER."""
+    k = over_pos - 1
+    while k >= 0 and code[k].isspace():
+        k -= 1
+    if k < 0 or code[k] != ')':
+        return ''
+    depth = 0
+    while k >= 0:
+        depth += (code[k] == ')') - (code[k] == '(')
+        if depth == 0:
+            break
+        k -= 1
+    m = re.search(r'([A-Za-z_][\w$]*)\s*$', code[:k])
+    return m.group(1).upper() if m else ''
+
+
+def _order_keys(spec):
+    m = re.search(r'\bORDER\s+BY\b(.*?)(?=\bROWS\b|\bRANGE\b|\bGROUPS\b|$)', spec, re.I | re.S)
+    if not m:
+        return None
+    return [k.strip() for k in m.group(1).split(',') if k.strip()]
+
+
+def order_ties(code):
+    """``(pos, end, problem)`` for each ordered window, list aggregate or LIMIT whose result can change
+    between runs when rows tie: no ORDER BY, a constant ORDER BY, or an ORDER BY that does not end
+    with _SRC_ROW. Whether other keys are unique cannot be known statically -- the caller accepts a
+    tag comment saying so."""
+    out = []
+    for m in re.finditer(r'\bOVER\s*\(', code, re.I):
+        end = _balanced(code, m.end() - 1)
+        spec = code[m.end():end - 1]
+        fn = _fn_before(code, m.start())
+        running = re.search(r'\bROWS\b', spec, re.I)
+        if fn not in _ORDERED_FNS and not running:
+            continue
+        keys = _order_keys(spec)
+        if not keys:
+            out.append((m.start(), end, f'{fn or "window"} OVER () has no ORDER BY'))
+        elif all(_CONST_KEY.fullmatch(k) for k in keys):
+            out.append((m.start(), end, f'{fn or "window"} is ordered by a constant'))
+        elif not re.search(r'\b_SRC_ROW\b', keys[-1], re.I):
+            out.append((m.start(), end, f'{fn or "running window"} ORDER BY {", ".join(keys)[:50]} may tie'))
+    for m in re.finditer(r'\bWITHIN\s+GROUP\s*\(', code, re.I):
+        end = _balanced(code, m.end() - 1)
+        keys = _order_keys(code[m.end():end - 1]) or []
+        if keys and not re.search(r'\b_SRC_ROW\b', keys[-1], re.I):
+            out.append((m.start(), end, f'list order WITHIN GROUP (ORDER BY {", ".join(keys)[:40]}) may tie'))
+    for s, start in _statement_spans(code):
+        lim = re.search(r'\bLIMIT\s+(\d+)\b|\bTOP\s+(\d+)\b', s, re.I)
+        if lim and (lim.group(1) or lim.group(2)) != '0' and not re.search(r'\bORDER\s+BY\b', s, re.I):
+            out.append((start + lim.start(), start + lim.end(), 'LIMIT without ORDER BY keeps arbitrary rows'))
+    return out
+
+
+def _statement_spans(code):
+    pos = 0
+    for part in code.split(';'):
+        yield part, pos
+        pos += len(part) + 1
+
+
+def check_order_ties(text, code, notes, b, rep, al):
+    for pos, end, problem in order_ties(code):
+        ln = line_of(text, pos)
+        last = line_of(text, end)          # a tag may sit anywhere up to the end of the window
+        stmt_start = line_of(text, code.rfind(';', 0, pos) + 1)
+        while stmt_start < ln and not code.split('\n')[stmt_start - 1].strip():
+            stmt_start += 1
+        if any(_ORDER_TAG.search(notes.get(x, '')) for x in range(stmt_start - 3, last + 1)):
+            continue
+        rep.add(b, ln, 'warn', 'order_tie_unresolved',
+                f'{problem}; SAS breaks ties by input order -- end the ORDER BY with _SRC_ROW, '
+                'or tag `-- ORDER: keys unique` / `-- TIEBREAK:`', al)
+
+
 def check_lint(files, rep):
     for p in files:
         text, b = read(p), os.path.basename(p)
@@ -341,6 +436,7 @@ def check_lint(files, rep):
         code = masked(text)                       # comments + string contents blanked
         code_s = masked(text, keep_strings=True)  # comments blanked, strings kept
         notes = comment_lines(text)
+        check_order_ties(text, code, notes, b, rep, al)
 
         for m in re.finditer(r'\bEXECUTE\s+IMMEDIATE\b[^;]*?\bINTO\s*:', code, re.I):
             rep.add(b, line_of(text, m.start()), 'error', 'execute_immediate_into',
@@ -613,14 +709,6 @@ def _sas_unions(sas):
     return n
 
 
-def _single_key_order(sql):
-    """First ORDER BY with one key (window or statement), or None."""
-    for m in re.finditer(r'\border\s+by\s+(.*?)(?=\)|;|\bqualify\b|\brows\b|\blimit\b|$)', sql, re.I | re.S):
-        if m.group(1).strip() and ',' not in m.group(1):
-            return m.group(1).strip()
-    return None
-
-
 def _multiple(sas, sql, keys):
     vs = [k for k in keys if sas[k]]
     if not vs:
@@ -629,7 +717,7 @@ def _multiple(sas, sql, keys):
     return k0 >= 1 and k0 == int(k0) and all(sql[k] == sas[k] * k0 for k in keys)
 
 
-def check_fidelity(files, rep, sas_dir):
+def check_fidelity(files, rep, sas_dir, assessment=None):
     sas_index = {}
     if sas_dir:
         for p in glob.glob(os.path.join(sas_dir, '**', '*.sas'), recursive=True):
@@ -649,6 +737,8 @@ def check_fidelity(files, rep, sas_dir):
         unanchored = [w for w in writes if w < anchors[0][0]]
         if unanchored:
             rep.add(b, unanchored[0], 'warn', 'unanchored_block', f'{len(unanchored)} table write(s) before the first SAS anchor', al)
+        if assessment:
+            check_behavior_mitigated(lines, anchors, assessment, b, rep, al)
         if not sas_dir:
             continue
         for k, (no, m) in enumerate(anchors):
@@ -677,13 +767,37 @@ def check_fidelity(files, rep, sas_dir):
             su, qu = _sas_unions(sas_code), len(re.findall(r'\bunion\b', sql_code, re.I))
             if qu < su:
                 rep.add(b, no, 'error', 'union_dropped', f'SAS concatenates {su} time(s) (multi-dataset SET / UNION), SQL has {qu} UNION', al)
-            key = _single_key_order(sql_code)
-            if key and re.search(r'\bretain\b|\b(?:first|last)\.\w', sas_code, re.I) and not re.search(r'TIEBREAK|_SRC_ROW', '\n'.join(lines[no - 1:end]), re.I):
-                rep.add(b, no, 'warn', 'order_tie_unresolved',
-                        f'ORDER BY {key[:40]} replaces a RETAIN/FIRST./LAST. step; SAS keeps input order on ties -- add _SRC_ROW or `-- TIEBREAK:`', al)
             if q_shape['anti'] > s_shape['anti'] and not (s_shape['anti'] and q_shape['anti'] % s_shape['anti'] == 0):
                 rep.add(b, no, 'error', 'anti_join_introduced',
                         f"SQL has {q_shape['anti']} NOT IN/NOT EXISTS/EXCEPT, SAS has {s_shape['anti']}", al)
+
+
+def load_behavior_findings(path):
+    """{sas basename (lower): [finding, ...]} from assessment.json; {} when absent."""
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, encoding='utf-8') as fh:
+        data = json.load(fh)
+    return {os.path.basename(f['filename']).lower(): f.get('behavior_findings', []) for f in data.get('files', [])}
+
+
+def check_behavior_mitigated(lines, anchors, findings, b, rep, al):
+    """Each MEDIUM/HIGH behavior finding (and every suspected defect) inside an anchored SAS range
+    needs a tag or _SRC_ROW in the SQL block that translates it."""
+    for k, (no, m) in enumerate(anchors):
+        a, z = int(m.group(2)), int(m.group(3))
+        due = [f for f in findings.get(os.path.basename(m.group(1)).lower(), [])
+               if a <= f['line'] <= z and (f['severity'] != 'LOW' or f['family'] == 'DEF')]
+        if not due:
+            continue
+        end = anchors[k + 1][0] - 1 if k + 1 < len(anchors) else len(lines)
+        block = '\n'.join(lines[no - 1:end])
+        if _ORDER_TAG.search(block) or re.search(r'\b_SRC_ROW\b', block, re.I):
+            continue
+        rules = sorted({f['rule'] for f in due})
+        rep.add(b, no, 'warn', 'behavior_finding_unmitigated',
+                f"{', '.join(rules)} at SAS line(s) {', '.join(str(f['line']) for f in due[:5])}: apply the "
+                'directive and tag the block (-- ORDER:/-- TIEBREAK:/-- SAS_DEFECT_SUSPECTED:/-- NONREPRODUCIBLE:)', al)
 
 
 # ------------------------------------------------------------------ driver
@@ -765,6 +879,7 @@ def main(argv=None):
         s.add_argument('--tables')
         s.add_argument('--orchestration')
         s.add_argument('--report')
+        s.add_argument('--assessment', help='assessment.json: check its behavior findings are answered')
     s = sub.add_parser('fix'); s.add_argument('--dir', required=True); s.add_argument('--dry-run', action='store_true')
     s = sub.add_parser('count'); s.add_argument('--file', required=True)
     s = sub.add_parser('selections'); s.add_argument('--state', required=True)
@@ -792,7 +907,7 @@ def main(argv=None):
     if a.cmd in ('all', 'xfile'):
         check_xfile(files, rep, a.tables, orch)
     if a.cmd in ('all', 'fidelity'):
-        check_fidelity(files, rep, a.sas_dir)
+        check_fidelity(files, rep, a.sas_dir, load_behavior_findings(a.assessment))
     rep.meta['statements'] = sum(len(statements(read(p))) for p in files)
     report = a.report or (os.path.join(a.dir, 'sql_check.json') if a.cmd == 'all' else None)
     return emit(rep, report, a.cmd)

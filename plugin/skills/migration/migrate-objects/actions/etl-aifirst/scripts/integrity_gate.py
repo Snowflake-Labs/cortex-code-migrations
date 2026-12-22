@@ -105,10 +105,17 @@ EXIT CODES
   2  usage
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).absolute().parent))
+import cross_mapping_order as cmo
+import gate_exclusions  # noqa: E402  (sibling script; owns gate_a_exclusions, reads no document)
 
 PRUNE = ("dbt_internal_packages", "target")
 
@@ -239,6 +246,11 @@ def blank_string_literals(sql):
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 _REF = re.compile(r"\bref\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
+# `-- depends_on: {{ ref('x') }}` is the one comment dbt reads: it adds `x` to the model's parents,
+# so the model runs after it. A model that reads a table several models write names one writer in
+# FROM and the others here; each is an edge as real as a FROM ref(). Only this exact line shape.
+_DEPENDS_ON = re.compile(r"^\s*--\s*depends_on:\s*\{\{\s*ref\s*\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}\s*$",
+                         re.M)
 _SOURCE = re.compile(r"\bsource\s*\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
 
 
@@ -259,7 +271,9 @@ class Model:
         self.tokens = {t.casefold() for t in _IDENT.findall(self.code)}
         self.text_tokens = {t.casefold() for t in _IDENT.findall(self.text)}
         # refs/sources read from `text`, not from `raw`: a commented-out ref() is not an edge.
+        # The exception is dbt's own `-- depends_on:` line, read from `raw` because dbt reads it.
         self.refs = {r.casefold() for r in _REF.findall(self.text)}
+        self.refs |= {r.casefold() for r in _DEPENDS_ON.findall(raw)}
         self.sources = {(a.casefold(), b.casefold()) for a, b in _SOURCE.findall(self.text)}
         self.flat = re.sub(r"\s+", " ", self.code).casefold()
         self.tight = re.sub(r"\s+", "", self.code).casefold()
@@ -361,6 +375,9 @@ class Ledger:
         self.unit = unit
         self.discharged = []     # (subject, how, evidence)
         self.outstanding = []    # (subject, why, evidence)
+        # EXCLUDED BY THE PLATFORM TABLE (gate_a_exclusions): (subject, rule id, reason). Outside
+        # raised/discharged, printed beside the count, never dropped.
+        self.excluded = []
         self.unmeasurable = []   # (subject, why, evidence)
 
     def ok(self, subject, how, evidence=""):
@@ -390,6 +407,9 @@ class Ledger:
             "balances": self.balances(),
             "discharged_items": [{"subject": s, "how": h, "evidence": e}
                                  for s, h, e in self.discharged],
+            "excluded": len(self.excluded),
+            "excluded_items": [{"subject": s, "rule": r, "reason": w}
+                               for s, r, w in self.excluded],
             "outstanding_items": [{"subject": s, "why": w, "evidence": e}
                                   for s, w, e in self.outstanding],
             "unmeasurable_items": [{"subject": s, "why": w, "evidence": e}
@@ -401,7 +421,9 @@ class Ledger:
 # CLASS 1 — NODES.  Is there an artifact for every IR node, and is every model traceable to a node?
 # ==================================================================================================
 
-def check_nodes(ir, models, projects, out_root):
+def check_nodes(ir: dict, models: list[Model], projects: list[str], out_root: str,
+                exclusions: list[dict] | None = None
+                ) -> tuple[Ledger, Ledger, dict[str, tuple[str, Model | str | None]]]:
     """Both directions, because they are different questions with different failure modes.
 
     IR -> dbt   a node with no artifact is a source element that reached the representation and then
@@ -442,6 +464,14 @@ def check_nodes(ir, models, projects, out_root):
             fwd.ok(subject, "CONTAINER",
                    "dbt project %s" % os.path.relpath(projs[0], out_root))
             realisation[nid] = ("CONTAINER", projs[0])
+            continue
+        # The SAME rule Gate A applies (gate_exclusions.exclusion_for_node over the table's
+        # gate_a_exclusions), asked only of a node that has no artifact: a node the table excludes
+        # and that was realised anyway is simply realised.
+        x = gate_exclusions.exclusion_for_node(exclusions, node) if exclusions else None
+        if x:
+            fwd.excluded.append((subject, x["id"], x["reason"]))
+            realisation[nid] = ("NONE", None)
             continue
         fwd.lost(subject, "NO ARTIFACT",
                  "no model whose stem is or ends in %r, and no dbt project directory named for it"
@@ -813,7 +843,7 @@ def report(ir_path, out_root, platform, ir, models, projects, led, empty_nodes, 
     p(" dbt projects  : %d directory(ies) carrying dbt_project.yml" % len(projects))
     p(" INPUTS        : the IR and the tree. Classes 1-6 NEVER READ THE SOURCE DOCUMENT, so no")
     p("                 identification rule can decide their denominator — which is the failure")
-    p("                 every gate upstream of it shares. SINKS (Hop, with --source) reads the")
+    p("                 every gate upstream of it shares. SINKS (Hop, Pentaho, ODI) reads the")
     p("                 document's table sinks, because a degraded sink is gone from the IR.")
     p(" MATCH RULE    : a model belongs to a node when its stem is the node's modelName,")
     p("                 optionally behind a `<prefix>_` the emitter added. A node with no model")
@@ -834,10 +864,17 @@ def report(ir_path, out_root, platform, ir, models, projects, led, empty_nodes, 
     p(" class     unit                                            raised  disch  outst  unmeas  bal")
     p("-" * W)
     for L in led:
-        p(" %-9s %-46s %6d %6d %6d %7d  %s"
-          % (L.name, _clip(L.unit, 46), L.raised, len(L.discharged), len(L.outstanding),
-             len(L.unmeasurable), "yes" if L.balances() else "NO"))
+        p(f' {L.name:<9} {_clip(L.unit, 46):<46} {L.raised:6d} {len(L.discharged):6d} {len(L.outstanding):6d} {len(L.unmeasurable):7d}  {("yes" if L.balances() else "NO")}'
+          + (f"  (+{len(L.excluded):d} excluded)" if L.excluded else ""))
     p("-" * W)
+    if any(L.excluded for L in led):
+        p(" EXCLUDED BY PLATFORM-TABLE RULE (gate_a_exclusions) — not data by design; NOT raised,")
+        p(" NOT counted as carried or as lost:")
+        for L in led:
+            for subject, rule, why in L.excluded:
+                p(f"   {L.name:<9} {_clip(subject, 80)}")
+                p(f"             EXCLUDED_BY_TABLE {rule}: {_wrap(why, W - 40, 13)}")
+        p("-" * W)
 
     # ---- the difference, ITEMISED. A count with no inventory beside it is the shape of claim this
     # project has had to withdraw four times.
@@ -906,7 +943,7 @@ def report(ir_path, out_root, platform, ir, models, projects, led, empty_nodes, 
 
 # ==================================================================================================
 
-USAGE = ("usage: integrity_gate.py <ir.json> <output-root> [--platform NAME] [--json PATH]"
+USAGE = ("usage: integrity_gate.py <ir.json> <output-root> [--platform NAME] [--table PLATFORM.json] [--json PATH]"
          " [--source DOC]\n"
          "  exit 0 clean / 3 information lost / 1 could not run / 2 usage\n")
 
@@ -1035,6 +1072,12 @@ def _model_write(model, out_root):
     pre_hook = str(cfg.get("pre_hook") or "")
     if strategy == "insert_overwrite":
         return relation, "replace", [], []
+    # An append whose pre_hook truncates the table replaces its rows and keeps the table (ODI IKM TRUNCATE).
+    if strategy in (None, "append") and not keys and re.search(r"\btruncate\s+table\b", pre_hook, re.I):
+        return relation, "replace", [], []
+    # An append that selects no row writes nothing (ODI: a writer whose required attributes are not insertable).
+    if strategy in (None, "append") and not keys and _NO_WRITE.search(model.raw):
+        return relation, "none", [], []
     if strategy in (None, "append") or (strategy == "merge" and not keys):
         return relation, "append", [], []
     if strategy == "merge" and re.search(r"\bdelete\b", pre_hook, re.I):
@@ -1049,27 +1092,71 @@ def _model_write(model, out_root):
 # Write modes whose strategy macro the producer ships, and which read their settings from a
 # config(<strategy>={...}) call in the model.
 _PRODUCER_STRATEGIES = {"synchronize": "hop_synchronize", "scd2": "hop_scd2", "combination": "hop_combination"}
+# Modes that write rows without matching them: a key the sink states (an ODI insert writer naming
+# its target's unique key) identifies a row of the table, not a key the model must match on.
+_UNMATCHED_MODES = ("append", "replace", "replace_if_rows", "none")
+# The producer's no-write mart: its final SELECT ends in WHERE 1 = 0 under this comment (ProducerWriteModes.NoWriteComment).
+_NO_WRITE = re.compile(r"--\s*No row is written:[^\n]*\n\s*WHERE\s+1\s*=\s*0\b", re.I)
 
 
 def _same_names(a, b):
     return {x.casefold() for x in a} == {x.casefold() for x in b}
 
 
-def check_sinks(source, models, out_root):
-    """One obligation per sink transform: some model writes its table with its write mode."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import hop_write_deps  # noqa: E402  (sibling script; Hop and Pentaho state sinks this way)
+# `-- applies: <mode> <table> on <k1>, <k2>`: the write an ODI flow writer's post_hook makes.
+_APPLIES = re.compile(r"^--\s*applies:\s*(\w+)\s+(\S+)\s+on\s+(.+?)\s*$", re.M)
 
+
+def check_sinks(source: str | None, models: list[Model], out_root: str, sinks: list[dict] | None = None,
+                document_targets: list[tuple[str, str]] | None = None) -> Ledger:
+    """One obligation per sink transform: some model writes its table with its write mode.
+
+    `sinks` supplies the expected write modes and keys. ODI also checks `document_targets`,
+    an independent inventory of the relations the export declares."""
     led = Ledger("SINKS", "declared table sink -> a model writing it that way")
     writes = {}
+    qualified_writes = {}
     for m in models:
+        schema = (_config_of(m).get("schema") or "").casefold() if document_targets is not None else ""
         w = _model_write(m, out_root)
         if w is not None:
             writes.setdefault(w[0], []).append((m, w))
-    for sink in hop_write_deps.sink_writes(source):
+            qualified_writes.setdefault((schema, w[0]), []).append((m, w))
+        # An ODI flow writer applies its rows to the shared table in a post_hook; its note states that write.
+        for mode, table, keys in _APPLIES.findall(m.raw):
+            if re.search(r"\bpost_hook\s*=", m.text):
+                write = (m, (table.casefold(), mode, [k.strip() for k in keys.split(",")], None))
+                writes.setdefault(table.casefold(), []).append(write)
+                qualified_writes.setdefault((schema, table.casefold()), []).append(write)
+    if sinks is None:
+        sys.path.insert(0, str(Path(__file__).absolute().parent))
+        import hop_write_deps  # noqa: E402  (sibling script; Hop and Pentaho state sinks this way)
+        sinks = hop_write_deps.sink_writes(source)
+    def model_writes(schema, table):
+        if not schema:
+            return writes.get(table.casefold()) or writes.get(_sanitized_identifier_candidate(table)) or []
+        return (qualified_writes.get((schema.casefold(), table.casefold()))
+                or qualified_writes.get((schema.casefold(), _sanitized_identifier_candidate(table))) or [])
+
+    if document_targets is not None:
+        producer_targets = {(sink["schema"].casefold(), _sanitized_identifier_candidate(sink["table"]))
+                            for sink in sinks}
+        for schema, table in document_targets:
+            relation = f"{schema}.{table}" if schema else table
+            table_alias = _sanitized_identifier_candidate(table)
+            stated = ((schema.casefold(), table_alias) in producer_targets if schema else
+                      any(alias == table_alias for _, alias in producer_targets))
+            if not stated:
+                led.lost(relation, "NOT WRITTEN", "the ODI export declares this target but sink_writes.json does not")
+            elif not model_writes(schema, table):
+                led.lost(relation, "NOT WRITTEN", "no generated model writes the target declared by the ODI export")
+            else:
+                led.ok(relation, "TARGET REPRESENTED", "sink_writes.json and model both name this ODI target")
+
+    for sink in sinks:
         table, mode = sink["table"], sink["mode"]
         subject = "%s  [%s %s -> %s]" % (sink["transform"], sink["kind"], mode, table)
-        found = writes.get(table.casefold()) or writes.get(_sanitized_identifier_candidate(table)) or []
+        found = model_writes(sink["schema"] if document_targets is not None else "", table)
         if not found:
             led.lost(subject, "NOT WRITTEN",
                      "no table or incremental model is named or aliased %r" % table)
@@ -1079,9 +1166,9 @@ def check_sinks(source, models, out_root):
             why = None
             if got != mode:
                 why = "writes it as %s" % got
-            elif sink["keys"] and not _same_names(keys, sink["keys"]):
+            elif sink["keys"] and mode not in _UNMATCHED_MODES and not _same_names(keys, sink["keys"]):
                 why = "matches on %s, the document on %s" % (keys or "no key", sink["keys"])
-            elif mode in ("merge", "update_only") and columns is not None \
+            elif mode in ("merge", "update_only") and columns is not None and sink["columns"] is not None \
                     and not _same_names(columns, sink["columns"]):
                 why = "updates %s, the document %s" % (columns, sink["columns"])
             elif mode in _PRODUCER_STRATEGIES \
@@ -1104,6 +1191,7 @@ def _describe(sink):
     text = {"append": "appends every row",
             "replace": "replaces the table's rows",
             "replace_if_rows": "replaces the table's rows only when the run has a row",
+            "none": "writes no row",
             "merge": "merges on the key",
             "insert_only": "inserts the keys not found",
             "update_only": "updates on the key",
@@ -1123,10 +1211,53 @@ def _declares_sinks(source, platform):
                              or str(source).casefold().endswith((".hpl", ".ktr")))
 
 
+def producer_sink_writes(out_root: str) -> list[dict]:
+    """The targets every unit's `sink_writes.json` states, in the shape `check_sinks` reads.
+
+    The producer names an upsert `upsert`; the gate's vocabulary for it is `merge`. It states no
+    update columns, so those are unmeasured (None), not empty."""
+    out = []
+    paths = sorted(str(Path(d) / "sink_writes.json") for d, _, files in os.walk(out_root)
+                   if "sink_writes.json" in files)
+    for path in paths:
+        with open(path, "r", encoding="utf-8") as f:
+            tables = json.load(f).get("tables") or []
+        for t in tables:
+            out.append({"transform": t["transform"], "kind": "target", "connection": "",
+                        "schema": t.get("schema") or "", "table": t["table"],
+                        "mode": "merge" if t["mode"] == "upsert" else t["mode"],
+                        "keys": t.get("keys") or [], "columns": None})
+    return out
+
+
+def check_order(out_root: str, platform: str) -> Ledger | None:
+    """One obligation per (model, writer) of a cross-mapping read: the model refs the writer.
+
+    cross_mapping_order.py is the rule (and stage 3b2 the pass that adds the line); this asks the
+    same question of the tree that shipped, so a read AI-fill or repair left unordered fails here.
+    A read whose ordering would close a cycle is unmeasurable: no order satisfies it."""
+    if not cmo.is_odi(platform):
+        return None
+    led = Ledger("ORDER", "cross-mapping read -> ordered after the table's writers")
+    for unit in cmo.units(Path(out_root)):
+        reads, _ = cmo.analyse(unit)
+        for model, _path, table, writers, missing, cycle in reads:
+            for w in writers:
+                subject = f"{model}  [reads {table} written by {w}]"
+                if w in cycle:
+                    led.skip(subject, "ORDERING WOULD CYCLE", "the writer already reaches the reader")
+                elif w in missing:
+                    led.lost(subject, "UNORDERED", f"no ref() or depends_on to {w}")
+                else:
+                    led.ok(subject, "ref() to the writer")
+    return led
+
+
 def main(argv):
     platform = None
     json_out = None
     source = None
+    table_path = None
     rest = []
     i = 0
     while i < len(argv):
@@ -1135,6 +1266,9 @@ def main(argv):
             i += 2
         elif argv[i] == "--json" and i + 1 < len(argv):
             json_out = argv[i + 1]
+            i += 2
+        elif argv[i] == "--table" and i + 1 < len(argv):
+            table_path = argv[i + 1]
             i += 2
         elif argv[i] == "--source" and i + 1 < len(argv):
             source = argv[i + 1]
@@ -1174,10 +1308,20 @@ def main(argv):
         print(" INTEGRITY UNMEASURED: no emitted tree at %s." % out_root)
         return 1
 
+    # gate_a_exclusions, read and validated by gate_exclusions.table_exclusions -- one rule, not a copy.
+    exclusions = []
+    if table_path:
+        try:
+            exclusions = gate_exclusions.table_exclusions(json.load(open(table_path, "r", encoding="utf-8")))
+        except Exception as exc:                                # noqa: BLE001
+            print(f" INTEGRITY UNMEASURED: the platform table at {table_path} could not supply its gate_a_exclusions: {exc}")
+            return 1
+
     models = [Model(p, out_root) for p in find_models(out_root)]
     projects = find_projects(out_root)
 
-    nodes_led, models_led, realisation = check_nodes(ir, models, projects, out_root)
+    nodes_led, models_led, realisation = check_nodes(ir, models, projects, out_root,
+                                                     exclusions)
     cols_led, empty_nodes = check_columns(ir, realisation)
     edges_led, via_source = check_edges(ir, realisation)
     pay_led = check_payload(ir, realisation)
@@ -1188,17 +1332,32 @@ def main(argv):
     # SINKS joins the ledger only when the document declares a sink: a pipeline that writes no
     # table has nothing to check, and a 0/0 there would degrade every such run for no finding.
     sinks_note = None
-    if _declares_sinks(source, platform):
+    producer_sinks = ir.get("sink_writes_from_producer") is True
+    odi_sinks = norm(platform or "") in ("odi", "oracledataintegrator")
+    if odi_sinks or producer_sinks or _declares_sinks(source, platform):
         try:
-            sinks_led = check_sinks(source, models, out_root)
+            if odi_sinks:                       # ODI only: its targets come from the export
+                import odi_sink_targets  # deferred: only an ODI run loads the export reader
+            document_targets = odi_sink_targets.document_targets(source, table_path) if odi_sinks else None
+            sink_writes = producer_sink_writes(out_root) if producer_sinks or odi_sinks else None
+            sinks_led = check_sinks(source, models, out_root, sink_writes, document_targets)
         except Exception as exc:                                # noqa: BLE001
             sinks_led = None
             sinks_note = (" sinks         : UNMEASURED -- the source document at %s could not be "
                           "read for its sinks: %s" % (_clip(source, 50), exc))
+            if odi_sinks:
+                print(sinks_note)
+                return 1
         if sinks_led is not None and sinks_led.raised:
             led.append(sinks_led)
         elif sinks_led is not None:
             sinks_note = " sinks         : the source document declares no table sink"
+
+    # ORDER (ODI only) joins the ledger only when a model reads a table another mapping of its unit
+    # writes, so a unit with no such read carries no 0/0.
+    order_led = check_order(out_root, platform)
+    if order_led is not None and order_led.raised:
+        led.append(order_led)
 
     out = []
     total_out, total_un = report(ir_path, out_root, platform, ir, models, projects, led,
@@ -1219,7 +1378,10 @@ def main(argv):
         return 1
 
     carried = " ".join(
-        "%s %d/%d" % (L.name.lower(), len(L.discharged), L.raised) for L in led)
+        f"{L.name.lower()} {len(L.discharged):d}/{L.raised:d}"
+        + (f' (+{len(L.excluded):d} excluded by table rule {",".join(sorted({r for _, r, _ in L.excluded}))})'
+           if L.excluded else "")
+        for L in led)
     # THE VERDICT LINE. Its literal shape is depended on by aifirst-migrate.sh, which greps for
     # `^ integrity     :` to tell a real verdict from a gate that could not run.
     out.append(" integrity     : %s carried from the IR into the dbt" % carried)

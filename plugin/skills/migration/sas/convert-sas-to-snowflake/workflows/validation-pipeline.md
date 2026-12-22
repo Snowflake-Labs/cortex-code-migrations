@@ -135,7 +135,10 @@ python3 $T/sf_exec.py ingest-counts --plan … counts.json            # names EM
 compare SQL or read full results back. Baselines live at `tests/<file>/expected/expected_<TABLE>.csv`;
 `sf_exec.py compare-sql --plan … --tests <out>/tests --schema <target>` writes one query (columns by
 name, NULL = '', trailing blanks trimmed, dates by day, numbers rounded to `--digits` [6]; duplicates
-counted) and prints how to run it. PASS = `MISSING = EXTRA = 0`; `DIFF_ROWS` shows up to 10. Write
+counted) and prints how to run it. PASS = `MISSING = EXTRA = 0`; `DIFF_ROWS` shows up to 10. For outputs
+of an `ORD_*` finding pass `--tie-keys T=<keys>` (and `--ignore-cols T=<cols>` for NONREPRODUCIBLE);
+a PASS proves the tie-break only if `sf_exec.py tie-probe --probe <input>=<keys>` finds tied groups --
+with none, data prep adds a tie and the test re-runs. Write
 `snowflake_execution_results.json` (`total_files, passed, failed, no_baseline, results[{file,
 table, status: PASS|FAIL|NO_BASELINE|TRIVIAL_PASS|EMPTY_DEFECT|EMPTY_JUSTIFIED, mismatches,
 class}]`).
@@ -168,6 +171,8 @@ For each failure, in plan order (the first blocker of the earliest file first):
 | `TEST_DATA_GAP` | test data/DDL lacks what the code needs (`tables.py gap` exit 3) | fix `tables.json` → `render-ddl` → reload; never change the SQL for it |
 | `BASELINE_CORRECTED` | the trace was wrong, the SQL right | correct the expected CSV, re-stamp, record why |
 | `SOURCE_DEFECT_PRESERVED` | SAS itself misbehaves and the SQL faithfully reproduces it | keep; report it to the user |
+| `ORDER_TIE` | rows differ only inside a key the window/sort ties on (`--tie-keys`: TIED_DIFF = MISSING + EXTRA) | end that ORDER BY with `_SRC_ROW` (or the tagged key); never a pass |
+| `NONREPRODUCIBLE` | a random / run-clock column (`-- NONREPRODUCIBLE:`) | `--ignore-cols` it; list it in the report |
 | `ENV` | permissions, warehouse, timeouts | stop and report; not a conversion result |
 | `UNRESOLVED` | 3 attempts on this file and class failed | stop on this file, report the last error, continue with independent files |
 

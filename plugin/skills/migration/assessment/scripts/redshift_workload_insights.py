@@ -69,21 +69,26 @@ def _header() -> str:
 </header>"""
 
 
-def _summary(payload: Mapping[str, Any]) -> str:
+def _summary(payload: Mapping[str, Any], *, database_label: str = "Database") -> str:
     summary = payload["summary"]
     databases = ", ".join(_esc(item) for item in summary.get("databases", []))
     day_count = len(payload["daily"])
     day_word = "day" if day_count == 1 else "days"
     return f"""
 <div class="wi-summary">
-  <div><strong>Database</strong><br>{databases or "Not available"}</div>
+  <div><strong>{database_label}</strong><br>{databases or "Not available"}</div>
   <div><strong>Capture window</strong><br>{_fmt_day(summary.get("first_seen"))}
     &ndash; {_fmt_day(summary.get("last_seen"))} &middot; {day_count} {day_word}</div>
   <div><strong>Capture filters</strong><br>{_text(summary.get("capture_filters"))}</div>
 </div>"""
 
 
-def _users_section(payload: Mapping[str, Any]) -> str:
+def _users_section(
+    payload: Mapping[str, Any],
+    *,
+    apps_title: str = "Top databases (database_name)",
+    users_title: str = "Top users (username)",
+) -> str:
     rows = [
         [
             f"<strong>{_esc(row.get('user'))}</strong>",
@@ -94,9 +99,9 @@ def _users_section(payload: Mapping[str, Any]) -> str:
     ]
     body = f"""
 <div class="wi-grid-2">
-  <div class="wi-card"><h3>Top databases (database_name)</h3>
+  <div class="wi-card"><h3>{apps_title}</h3>
     {_chart("wi-chart-apps")}</div>
-  <div class="wi-card"><h3>Top users (username)</h3>
+  <div class="wi-card"><h3>{users_title}</h3>
     {_chart("wi-chart-users")}</div>
 </div>
 <div class="wi-card"><h3>User context</h3>
@@ -105,7 +110,12 @@ def _users_section(payload: Mapping[str, Any]) -> str:
     return _section("Users", body)
 
 
-def _long_running_section(payload: Mapping[str, Any]) -> str:
+def _long_running_section(
+    payload: Mapping[str, Any],
+    *,
+    database_label: str = "Database",
+    show_rows: bool = True,
+) -> str:
     long_running = payload["long_running"]
     total = long_running.get("total", 0)
     rows = [
@@ -115,10 +125,13 @@ def _long_running_section(payload: Mapping[str, Any]) -> str:
             _esc(row.get("statement_type")),
             _esc(row.get("user")) or "Not available",
             _esc(row.get("database")) or "Not available",
-            _fmt_int(row.get("rows")) if row.get("rows") is not None else "",
+            *([_fmt_int(row.get("rows")) if row.get("rows") is not None else ""] if show_rows else []),
         ]
         for row in long_running.get("top", [])
     ]
+    columns = ["#", "Duration", "Statement", "User", database_label]
+    if show_rows:
+        columns.append("Rows returned")
     bands = [
         (
             _esc(row.get("bucket")),
@@ -151,13 +164,18 @@ captured workload.</p>
 <div class="wi-card"><h3>Longest captured executions &mdash; top 10 of
 {_fmt_int(total)} past {threshold.removeprefix("&gt; ").lower()}</h3>
   <div class="wi-long-table">
-    {_table(["#", "Duration", "Statement", "User", "Database", "Rows returned"], rows)}
+    {_table(columns, rows)}
   </div>
 </div>"""
     return _section(f"Long-running query analysis ({threshold})", body)
 
 
-def _schema_correlation_section(payload: Mapping[str, Any]) -> str:
+def _schema_correlation_section(
+    payload: Mapping[str, Any],
+    *,
+    title: str = "Databases seen per user (database_name)",
+    column: str = "Databases used",
+) -> str:
     rows = [
         [
             f"<strong>{_esc(row.get('user'))}</strong>",
@@ -170,8 +188,8 @@ def _schema_correlation_section(payload: Mapping[str, Any]) -> str:
     ]
     return _section(
         "Schema &harr; workload correlation",
-        '<div class="wi-card"><h3>Databases seen per user (database_name)</h3>'
-        + _table(["User", "Requests", "% share", "Databases used"], rows)
+        f'<div class="wi-card"><h3>{title}</h3>'
+        + _table(["User", "Requests", "% share", column], rows)
         + "</div>",
     )
 

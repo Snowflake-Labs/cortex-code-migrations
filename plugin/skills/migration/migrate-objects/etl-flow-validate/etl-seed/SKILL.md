@@ -101,6 +101,34 @@ external_command:
 The launcher writes PDI's full output to `pdi.log` beside the unit's `status.json`. Validate with
 `scai test etl-validate --platform pentaho`.
 
+**Oracle Data Integrator (ODI 12c):** scai ships the launcher (`odi_run_launcher.py`) beside the others;
+it runs the unit's scenario with the agent's `startscen.sh`. Its job is the unit's project export,
+and it reads the scenario name and version from it. Ask the user only for their own ODI agent:
+the agent domain folder (`ODI_DOMAIN_HOME`), or the `startscen.sh` command itself (`ODI_STARTSCEN`,
+which may be a command prefix that runs it on the agent host); the agent instance name
+(`ODI_INSTANCE`); the agent URL (`ODI_AGENT_URL`, to run on a running agent, or omit to run in
+startscen's own JVM); and the execution context code (`ODI_CONTEXT`, default `GLOBAL`). When the
+export carries no scenario or more than one, also ask for `ODI_SCENARIO` (and
+`ODI_SCENARIO_VERSION`). The ODI topology holds the data servers and credentials; do not invent them.
+
+```yaml
+external_command:
+  side: source
+  timeout_seconds: 600
+  writes_to: snowflake                # the only value that works for ODI today
+  command: [python3, "{launchers_dir}/odi_run_launcher.py", --job, "{job}", --params, "{params_file}", --status, "{status_file}", --timeout, "{timeout}", --unit, "{unit_id}"]
+  env:
+    ODI_DOMAIN_HOME: <agent domain folder>        # or ODI_STARTSCEN: <startscen.sh command>
+    ODI_INSTANCE: <agent instance name>
+    ODI_AGENT_URL: <agent URL>                    # omit to run in startscen's own JVM
+    ODI_CONTEXT: <execution context code>         # omit for GLOBAL
+```
+
+`ODI_RUNTIME.md` beside the launcher lists what the ODI install must provide and what fails
+without it. The `etl-validate` source side reads Teradata, SQL Server or Snowflake, not Oracle: when
+the job's tables live in Oracle, tell the user this unit cannot be compared yet rather than setting
+`writes_to: source`.
+
 **Any other platform:** ask the user for the launcher command that runs their pipeline against
 its own database, in the same shape (`command: [<launcher>, --job, "{job}", ...]`, optionally a
 `check_command:` probe). The command is theirs; do not invent one.
@@ -111,7 +139,7 @@ not pass `-s` and do not ask for a SQL Server login. Source and target table nam
 `snow:` is the migration target). The runner requalifies every comparison **target** into
 `validation_database`, so it must be the `snow:` database, never the one the original pipeline
 writes. Confirm the two differ; a Snowflake source that resolves onto its own target fails the
-comparison instead of passing it.
+comparison instead of passing it. The bindings file maps databases only: when the original pipeline writes a different **schema** than the CUR records (ODI: CUR `ODI_A19_TGT`, pipeline `ODI_LOCAL_TGT`), add `source_schema_bindings: {<CUR schema>: <original schema>}` (bare names) to `test_config.yaml`; it moves only the original-side schema, never the target.
 
 ## Step 1: Seed the test YAML
 
@@ -139,6 +167,7 @@ Handle skips at their cause:
 | `UnknownFormat` / `PendingFormat` / `MixedFormat` | Finish conversion and deployment for routable parts. |
 | `NoArtifactsPath` | Correct the unit's conversion/deployment registration. |
 | `UnsupportedPlatform` | Configure the project `external_command` opt-in or treat the unit as out of scope. |
+| `PackageDatabaseUnresolved` | Deploy refuses this package too. Set its registry `target.database` to the catalog it deploys into, or add the missing binding, then deploy and seed again. |
 | `NoExecutableEntryPoint` / `NoEligibleParts` (reason codes `no_executable_entry_point` / `no_eligible_parts`), on an Informatica mapping | A mapping runs only inside its workflow, and the workflow unit is seeded and validated, so the mapping is validated through its workflow. Finish it as excluded and name the covering workflow in the reason. Run `transition_status(status='advance', task='seedEtlTests', outcome='excluded', reason='validated through <workflow id>', where="id = '{ETL_ID}'")`; the unit's walk ends there. Without a covering workflow, treat `NoEligibleParts` as unfinished conversion or deployment. |
 
 ## Step 2: Review comparison settings

@@ -65,8 +65,9 @@ ready, otherwise `odbc`. SQL Server Iceberg requires `cet_as` or `cloud_direct`,
 
 **Iceberg target:** `cloud_direct` only (worker streams Parquet to object storage; write credentials + a
 Snowflake external stage on the Iceberg volume's prefix). Neither worker method is offered: psql COPY
-writes CSV and ODBC lands on an internal stage. The supported profile today is spec **v2** with
-`storageMode: compatible` and `loadMode: ADD_FILES_COPY`; v3 and `FULL_INGEST` are rejected.
+writes CSV and ODBC lands on an internal stage. The supported profiles are spec **v2** or **v3** with
+`storageMode: compatible`, or **v3** with `storageMode: native`, each with `loadMode: ADD_FILES_COPY`;
+`FULL_INGEST` is rejected.
 
 ---
 

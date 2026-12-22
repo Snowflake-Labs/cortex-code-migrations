@@ -99,14 +99,15 @@ the platform table `actions/etl-aifirst/platforms/platform_<id>.json` (`<id>` as
 in `convert/etl-aifirst/MIGRATE.md` Step 2) has a `runtime` block: how the
 original platform's runtime treats time zones, which transforms keep state
 across runs, which write wall-clock values (`wall_clock_transforms`, and
-`wall_clock_functions` per expression transform), and which write a new value
-on every run (`nondeterministic_transforms`).
+`wall_clock_functions` per expression transform), which read the identity the
+job ran as (`session_identity_functions`, when the table has it), and which
+write a new value on every run (`nondeterministic_transforms`).
 
 Classify the exact failure in this order:
 
 | Failure | Repair |
 |---|---|
-| `codeStatus.validateEtlValidate.error` is neither `comparison` nor `sql` (`tooling`, `UNRESOLVED_BINDING_TOKEN`, `DEPENDENT_TABLE_MISSING`) | The machine does not dispatch these. Entered by hand, stop with `not-applicable` and relay the stop reason; do not edit. |
+| `codeStatus.validateEtlValidate.error` is neither `comparison` nor `sql` (`tooling`, `UNRESOLVED_BINDING_TOKEN`, `DEPENDENT_TABLE_MISSING`, `SOURCE_UNBINDABLE`, `SOURCE_BUSY`, `ISOLATION_REFUSED`, `SOURCE_LAUNCH_FAILED`) | The machine does not dispatch these. Entered by hand, stop with `not-applicable` and relay the stop reason; do not edit. |
 | Deploy failed with `DEP0041` (`cloudStatus.deployment.details.error` is `linked_predecessor`): the package waits for a task of another ETL package that is not deployed | The machine does not dispatch this. Entered by hand, stop with `not-applicable` and name the package it waits for; do not edit. |
 | `--check-env` failed | Stop. Surface the connection, credential, or platform-tooling error; do not edit conversion output. |
 | A compared table is missing on either side (`not found or has no columns`, `does not exist`) | Environment or arrange: `not-applicable`. Name the table and the side; do not edit code or YAML. |
@@ -120,7 +121,7 @@ Classify the exact failure in this order:
 | `auditDbtQuality` failed `dbtQuality`: an error-level finding, or a column-contract finding (`SSC-EWI-DBTCOL0002` to `0006`) left on a `table` or `incremental` model | Repair the model as [dbt.md §3](../../../walkers/shared/fix-loop/dbt.md#3-repair) says (that card's walker calls do not apply here). Cast or collate a column to the converted table DDL's type; never edit the DDL. No deploy: the machine runs the audit again. |
 | Deploy/CREATE error on a `snowflakeSQL` target | Edit only the failing `snowflakeSQL` target. |
 | Comparison proves a converted-code defect | Repair the responsible canonical dbt or `snowflakeSQL` target. |
-| A wall-clock or nondeterministic column: listed in the unit's `clock_columns.json` (its `reasons` say `clock` or `nondeterministic: <element>`), written by a transform the platform table lists under `runtime.wall_clock_transforms` or `runtime.nondeterministic_transforms`, computed by an expression transform from one of its `runtime.wall_clock_functions` alone, or recorded by the seed as a load-time default (the YAML header says which) | Exclude it on that table entry with `source_columns: {mode: exclude, list: [...]}` (and `target_columns` when the target name differs); do not rewrite code. The ETL YAML has no `excluded_columns` key. Only columns on those lists may be excluded: a difference on any other column is a finding to classify, never a column to drop. |
+| A wall-clock or nondeterministic column: listed in the unit's `clock_columns.json` (its `reasons` say `clock` or `nondeterministic: <element>`), written by a transform the platform table lists under `runtime.wall_clock_transforms` or `runtime.nondeterministic_transforms`, computed by an expression transform from one of its `runtime.wall_clock_functions` or `runtime.session_identity_functions` alone, or recorded by the seed as a load-time default (the YAML header says which) | Exclude it on that table entry with `source_columns: {mode: exclude, list: [...]}` (and `target_columns` when the target name differs); do not rewrite code. The ETL YAML has no `excluded_columns` key. Only columns on those lists may be excluded: a difference on any other column is a finding to classify, never a column to drop. |
 | An SSIS path still reads `@<STAGE_PLACEHOLDER>`, or a stage under `@public.landing_stage/ssis/filesystem/` is wrong or empty | Deploy binds every SSIS root path to that landing-stage folder before it deploys, and the testbed stages the package's input files there. A placeholder left means deploy refused the unit and named why: `return-to-convert`. Never write or guess a stage path; a missing file there is an arrange gap, `not-applicable`. |
 | Designed SSIS source failure whose message matches `expected_failure.message` | The runner already completed that source branch and continued comparison. Leave it. Do not stop with `needs-user`. |
 | No exact failure, conflicting evidence, or multiple faithful interpretations | Stop with `needs-user`; ask one concrete question before editing. |
@@ -164,8 +165,15 @@ For each affected dbt target:
 4. Preserve `ref()` and `source()` targets, comments, materialization, and the
    SnowConvert override layer unless the failure proves one is wrong. Never use
    constants, `NULL`, `WHERE FALSE`, deleted predicates, or weaker comparisons
-   merely to make a command pass.
-5. Run both preflight commands with the existing profile configuration:
+   merely to make a command pass. Read a table of the unit through its existing
+   staging model (`ref('stg_raw__...')`), never a new `source()`.
+5. AI-First unit: after editing models and before redeploy, run
+   `python3 <migrate-objects>/actions/etl-aifirst/scripts/cross_mapping_order.py
+   "<files.converted.path>" --platform <platform>`. Where the platform states
+   cross-mapping reads it adds the `-- depends_on` lines a read of a table
+   another mapping writes needs; exit 3 is a read it cannot order without a
+   cycle, which is `needs-user`.
+6. Run both preflight commands with the existing profile configuration:
 
    ```bash
    dbt parse --project-dir "<DBT_PROJECT_PATH>"
@@ -225,6 +233,19 @@ Do not comment out behavior or create stub tasks or procedures.
   in the bundle). A failing recheck is `failed`: the edit does not do what the
   source element says, whatever a comparison shows. The repair is done only
   when the recheck **and** the re-validation both pass.
+
+  Then re-declare the unit's clock columns from the edited models, because
+  conversion declared them before the edit (a model that lost a column, or one
+  rewritten from the source, may only now compute a column from the clock):
+
+  ```bash
+  python3 <migrate-objects>/actions/etl-aifirst/scripts/clock_postpass.py \
+    "<files.converted.path>" --table "<platform table>" --doc "<files.source.path>"
+  ```
+
+  It only adds to `clock_columns.json`, never removes. A column it now lists is
+  a wall-clock column under Step 2 (exclude it on the table entry); every other
+  difference stays a finding.
 - Converted-artifact repair: run `deploy(where="id = '<ETL_ID>'")` for all
   repaired parts together. Do not hand-deploy SQL or dbt objects: no
   `snow dbt deploy`, no `CREATE TASK` or `EXECUTE DBT PROJECT`.

@@ -268,23 +268,23 @@ The skill still writes `assessment/report/index.html` and `assessment/assessment
 opens the index as the fallback when the dashboard is disabled or unavailable.
 
 The generated HTML report opens on the **Migration Journey** page. For SQL Server,
-Teradata, and Redshift, **Discovery** appears next, followed by the conversion tabs grouped
+Teradata, Redshift, and Vertica, **Discovery** appears next, followed by the conversion tabs grouped
 under **Code/ETL Conversion** and the later migration phases. Most tabs appear only
 when the report has data to fill them. Discovery uses SQL Server Extended Events,
-a Teradata DBQL metrics export, or a Redshift `SYS_QUERY_HISTORY` metrics export. Without input, the tab stays and explains how
+a Teradata DBQL metrics export, a Redshift `SYS_QUERY_HISTORY` metrics export, or a Vertica `v_monitor.query_requests` metrics export. Without input, the tab stays and explains how
 to collect the appropriate files and re-run the assessment. Other dialects omit
 the tab.
 
 | Tab | Contents |
 |-----|----------|
 | **Migration Journey** | Landing page — what each phase of your migration involves, one card per phase |
-| **Discovery** | SQL Server Extended Events, Teradata DBQL, or Redshift SYS_QUERY_HISTORY volume, duration mix, statement types, applications, users, long-running executions, and errors. No input yet: dialect-specific collection steps and re-run guidance. Hidden on unsupported dialects. |
+| **Discovery** | SQL Server Extended Events, Teradata DBQL, Redshift SYS_QUERY_HISTORY, or Vertica query_requests volume, duration mix, statement types, applications, users, long-running executions, and errors. No input yet: dialect-specific collection steps and re-run guidance. Hidden on unsupported dialects. |
 | **Waves** | Deployment sequence with objects per wave, dependencies |
 | **Object Exclusion** | Temporary, staging, deprecated objects identified |
 | **Optimization Opportunities** | Performance, architecture/security, and behavior/semantic findings grouped by priority (SQL Server) |
 | **Dynamic SQL** | Patterns found with complexity scores |
 | **ETL Report** | SSIS package or Informatica workflow classifications, complexity and the AI summary |
-| **Effort Estimates** | Hours for code conversion and testing, priced per object by complexity, plus workload tier and phase budgets. Editable — change an hours-per-object rate and every total updates (SQL Server, Redshift, Teradata, and Oracle; Informatica mappings are a row on those projects, the same as SSIS packages) |
+| **Effort Estimates** | Hours for code conversion and testing, priced per object by complexity, plus workload tier and phase budgets. Editable — change an hours-per-object rate and every total updates (SQL Server, Redshift, Teradata, Oracle, and Vertica; Informatica mappings are a row on those projects, the same as SSIS packages) |
 | **Data Migration & Validation** | Data type coverage for your source platform, per-table readiness, topology and validation guidance, plus reviewed inventory SQL (SQL Server and Redshift) |
 | **Testing** | Procedure/function and ETL readiness ladders — what is testable now, and what each object still needs first |
 
